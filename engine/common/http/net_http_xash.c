@@ -1183,6 +1183,14 @@ static int HTTP_FileProcessStream( httpfile_t *curfile )
 
 	if( curfile->size > 0 )
 	{
+		// shown by the menu's loading dialog
+		if( !curfile->to_memory && !Host_IsDedicated( ))
+		{
+			Q_strncpy( host.downloadfile, curfile->path, sizeof( host.downloadfile ));
+			host.downloadbytes = curfile->downloaded;
+			host.downloadsize = curfile->size;
+		}
+
 		http.progress += (float)curfile->downloaded / curfile->size;
 		http.progress_count++;
 

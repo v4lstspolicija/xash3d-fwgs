@@ -1204,6 +1204,9 @@ void UI_ConnectionProgress_Precache( void );
 void UI_ConnectionProgress_Connect( const char *server );
 void UI_ConnectionProgress_ChangeLevel( void );
 void UI_ConnectionProgress_ParseServerInfo( const char *server );
+qboolean UI_HasConnectionProgress( void );
+qboolean CL_MenuShowsProgress( void );
+void CL_UpdateConnectionProgress( void );
 char **GAME_EXPORT CL_GetFilesList( const char *pattern, int *numFiles, int gamedironly ); // used by both UI and Render APIs
 
 //

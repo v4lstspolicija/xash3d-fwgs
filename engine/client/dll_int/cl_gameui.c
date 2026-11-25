@@ -283,6 +283,20 @@ void UI_ConnectionProgress_ParseServerInfo( const char *server )
 	}
 }
 
+/*
+=================
+UI_HasConnectionProgress
+
+the menu draws its own loading dialog (Steam GameUI style), so the engine
+keeps the menu up while connecting instead of switching to the console
+=================
+*/
+qboolean UI_HasConnectionProgress( void )
+{
+	return gameui.hInstance && gameui.dllFuncs2.pfnConnectionProgress_Connect
+		&& gameui.dllFuncs2.pfnConnectionProgress_Download && gameui.dllFuncs2.pfnConnectionProgress_Disconnect;
+}
+
 static void GAME_EXPORT UI_DrawLogo( const char *filename, float x, float y, float width, float height )
 {
 	movie_state_t	*cin_state;

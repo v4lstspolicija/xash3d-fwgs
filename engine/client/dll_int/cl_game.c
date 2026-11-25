@@ -1959,9 +1959,10 @@ pfnDrawConsoleString
 drawing string like a console string
 =============
 */
+cl_font_t *Con_GetHudFont( int num );
 int GAME_EXPORT pfnDrawConsoleString( int x, int y, char *string )
 {
-	cl_font_t *font = Con_GetFont( con_fontsize.value );
+	cl_font_t *font = Con_GetHudFont( con_fontsize.value ); // bigger while hud_textscale > 1 (chat)
 	rgba_t color;
 	Vector4Copy( clgame.ds.textColor, color );
 	Vector4Set( clgame.ds.textColor, 255, 255, 255, 255 );
@@ -1994,7 +1995,7 @@ compute string length in screen pixels
 */
 void GAME_EXPORT pfnDrawConsoleStringLen( const char *pText, int *length, int *height )
 {
-	cl_font_t *font = Con_GetFont( con_fontsize.value );
+	cl_font_t *font = Con_GetHudFont( con_fontsize.value ); // bigger while hud_textscale > 1 (chat)
 
 	if( height ) *height = font->charHeight;
 	CL_DrawStringLen( font, pText, length, NULL, FONT_DRAW_UTF8 | FONT_DRAW_HUD );

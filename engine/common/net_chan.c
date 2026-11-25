@@ -975,15 +975,20 @@ int Netchan_CreateFileFragments( netchan_t *chan, const char *filename )
 	else
 	{
 		uncompressed = FS_LoadFile( filename, &filesize, false );
+		if( !uncompressed )	// file gone or unreadable: no transfer instead of a crash (CSJS)
+		{
+			Con_Printf( S_WARN "Unable to read %s for transfer\n", filename );
+			return 0;
+		}
 		if( chan->gs_netchan )
 		{
 #if !XASH_DEDICATED
 			compressed = Mem_Malloc( net_mempool, filesize + 600 );
 			uCompressedSize = filesize + 600;
-			if( BZ2_bzBuffToBuffCompress( compressed, &uCompressedSize, uncompressed, filesize, 9, 0, 30 ) == BZ_OK && uCompressedSize < filesize )
+			if( BZ2_bzBuffToBuffCompress( compressed, &uCompressedSize, uncompressed, filesize, 9, 0, 30 ) == BZ_OK && uCompressedSize < filesize
+				&& FS_WriteFile( compressedfilename, compressed, uCompressedSize ))	// only send the compressed copy once it is saved (CSJS)
 			{
 				Con_DPrintf( "compressed file %s (%s -> %s)\n", filename, Q_memprint( filesize ), Q_memprint( uCompressedSize ));
-				FS_WriteFile( compressedfilename, compressed, uCompressedSize );
 				filesize = uCompressedSize;
 				bCompressed = true;
 				compressor = "bz2";
@@ -996,15 +1001,15 @@ int Netchan_CreateFileFragments( netchan_t *chan, const char *filename )
 		else
 		{
 			compressed = LZSS_Compress( uncompressed, filesize, &uCompressedSize );
-			if( compressed && uCompressedSize > 0 && uCompressedSize < filesize )
+			if( compressed && uCompressedSize > 0 && uCompressedSize < filesize
+				&& FS_WriteFile( compressedfilename, compressed, uCompressedSize ))
 			{
 				Con_DPrintf( "compressed file %s (%s -> %s)\n", filename, Q_memprint( filesize ), Q_memprint( uCompressedSize ));
-				FS_WriteFile( compressedfilename, compressed, uCompressedSize );
 				filesize = uCompressedSize;
 				bCompressed = true;
 				compressor = "lzss";
-				free( compressed );
 			}
+			free( compressed );	// also when it was not smaller: it leaked (CSJS)
 		}
 		Mem_Free( uncompressed );
 	}
@@ -1645,8 +1650,15 @@ void Netchan_TransmitBits( netchan_t *chan, int length, const byte *data )
 					}
 					else file = FS_Open( pbuf->filename, "rb", false );
 
-					FS_Seek( file, pbuf->foffset, SEEK_SET );
-					FS_Read( file, filebuffer, pbuf->size );
+					// the file removed or cut short since it was queued: cancel this transfer, don't crash (CSJS)
+					if( !file || FS_Seek( file, pbuf->foffset, SEEK_SET ) == -1
+						|| FS_Read( file, filebuffer, pbuf->size ) != pbuf->size )
+					{
+						if( file ) FS_Close( file );
+						Con_Printf( S_WARN "Unable to read %s, cancelling file transfer\n", pbuf->filename );
+						Netchan_ClearFragbufs( &chan->fragbufs[i] );
+						continue;
+					}
 
 					MSG_WriteBits( &pbuf->frag_message, filebuffer, pbuf->size << 3 );
 					FS_Close( file );

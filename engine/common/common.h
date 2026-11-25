@@ -306,6 +306,8 @@ typedef struct host_parm_s
 	poolhandle_t  soundpool;        // soundlib mempool
 	string        downloadfile;     // filename to be downloading
 	int           downloadcount;    // how many files remain to downloading
+	int           downloadbytes;    // received bytes of downloadfile, HTTP only (menu loading dialog)
+	int           downloadsize;     // its size, 0 when unknown
 	char          deferred_cmd[128];// deferred commands
 
 	host_redirect_t rd; // remote console

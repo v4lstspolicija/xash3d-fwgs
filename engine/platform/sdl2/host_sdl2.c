@@ -45,7 +45,8 @@ static void SDLash_KeyEvent( SDL_KeyboardEvent key )
 	if( host.textmode && down )
 	{
 		// this is how engine understands ctrl+c, ctrl+v and other hotkeys
-		if( cls.key_dest != key_game && FBitSet( SDL_GetModState(), KMOD_CTRL ))
+		// (and the Mac's cmd+c, cmd+v: they were lost before)
+		if( cls.key_dest != key_game && FBitSet( SDL_GetModState(), KMOD_CTRL | KMOD_GUI ))
 		{
 			if( keynum >= SDL_SCANCODE_A && keynum <= SDL_SCANCODE_Z )
 			{
@@ -57,7 +58,9 @@ static void SDLash_KeyEvent( SDL_KeyboardEvent key )
 		}
 
 		// the console key closes the console regardless of the layout, everywhere else it's a character
-		qboolean console_key = keynum == SDL_SCANCODE_GRAVE && cls.key_dest == key_console;
+		// (also in the menu: the Console window's typing line would just type it, so the
+		// console key couldn't close the window it opened)
+		qboolean console_key = keynum == SDL_SCANCODE_GRAVE && ( cls.key_dest == key_console || cls.key_dest == key_menu );
 
 		// ignore printable keys, they are coming through SDL_TEXTINPUT
 		// printable keys have keycode equal to their Unicode value, others have SDLK_SCANCODE_MASK set

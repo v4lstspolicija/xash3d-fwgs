@@ -29,6 +29,12 @@ CVAR_DEFINE_AUTO( con_fontsize, "1", FCVAR_ARCHIVE, "console font number (0, 1 o
 static CVAR_DEFINE_AUTO( con_fontrender, "2", FCVAR_ARCHIVE, "console font render mode (0: additive, 1: holes, 2: trans)" );
 static CVAR_DEFINE_AUTO( con_charset, "cp1251", FCVAR_ARCHIVE, "console font charset (only cp1251 supported now)" );
 static CVAR_DEFINE_AUTO( con_fontscale, "1.0", FCVAR_ARCHIVE, "scale font texture" );
+static unsigned int con_serial; // changes whenever the console text changes (window console)
+static CVAR_DEFINE_AUTO( con_window, "1", FCVAR_ARCHIVE, "console key opens the Console window (like Windows) instead of the sliding console" );
+// set by the client dll around drawing the chat (hud_saytext_scale): text the game dll
+// draws with the console font is drawn this much bigger
+static CVAR_DEFINE_AUTO( hud_textscale, "1", 0, "scale of console-font text drawn by the game dll (chat)" );
+static CVAR_DEFINE_AUTO( hud_textsize, "1.5", FCVAR_ARCHIVE, "size of the game's console-font texts (kill notices, menus, scoreboard...), 1 to 3" );
 static CVAR_DEFINE_AUTO( con_fontnum, "-1", FCVAR_ARCHIVE, "console font number (0, 1 or 2), -1 for autoselect" );
 static CVAR_DEFINE_AUTO( con_color, "240 180 24", FCVAR_ARCHIVE, "set a custom console color" );
 static CVAR_DEFINE_AUTO( scr_drawversion, "1", FCVAR_ARCHIVE, "draw version in menu or screenshots, doesn't affect console" );
@@ -144,6 +150,9 @@ typedef struct
 	// console fonts
 	cl_font_t		chars[CON_NUMFONTS];// fonts.wad/font1.fnt
 	cl_font_t		*curFont;
+	cl_font_t		hudFont;	// curFont at hud_textscale, for the chat
+	float		hudFontScale;
+	int		hudFontNum;
 
 	// console input
 	field_t		input;
@@ -316,6 +325,20 @@ void Con_ToggleConsole_f( void )
 	if( cls.state != ca_active && cls.key_dest != key_menu && cls.key_dest != key_console )
 		return;
 
+	// the Windows game's console: a "Console" window in the menu (con_window 1) instead of
+	// the sliding one; the menu's menu_console command opens or closes it
+	if( con_window.value && cls.key_dest != key_console && Cmd_Exists( "menu_console" ))
+	{
+		Con_ClearTyping();
+		if( cls.key_dest != key_menu )
+		{
+			UI_SetActiveMenu( true );
+			Cbuf_AddText( "menu_console fromgame\n" );
+		}
+		else Cbuf_AddText( "menu_console\n" );
+		return;
+	}
+
 	Con_ClearTyping();
 	Con_ClearNotify();
 
@@ -390,7 +413,7 @@ static void Con_DeleteLine( void )
 {
 	if( con.lines_count == 0 )
 		return;
-	con.lines_count--;
+	con.lines_count--; con_serial++;
 	con.lines_first = (con.lines_first + 1) % con.maxlines;
 
 	con.sel.anchor_line--;
@@ -411,7 +434,7 @@ static void Con_DeleteLastLine( void )
 {
 	if( con.lines_count == 0 )
 		return;
-	con.lines_count--;
+	con.lines_count--; con_serial++;
 
 	if( con.sel.anchor_line >= con.lines_count || con.sel.caret_line >= con.lines_count )
 		Con_ClearSelection();
@@ -472,6 +495,8 @@ Appends a given string as a new line to the console.
 static void Con_AddLine( const char *line, int length, qboolean newline )
 {
 	char *putpos;
+
+	con_serial++;
 
 	if( !con.initialized || !con.buffer )
 		return;
@@ -707,6 +732,7 @@ Con_LoadConchars
 */
 static void Con_LoadConchars( void )
 {
+	con.hudFont.valid = false; // reloaded at the next chat draw
 	// load all the console fonts
 	for( int i = 0; i < CON_NUMFONTS; i++ )
 		Con_LoadConsoleFont( i, con.chars + i );
@@ -858,6 +884,28 @@ Con_DrawStringLen
 compute string width and height in screen pixels
 ====================
 */
+static void Con_LoadConsoleFont( int fontNumber, cl_font_t *font );
+cl_font_t *Con_GetHudFont( int num )
+{
+	num = bound( 0, num, CON_NUMFONTS - 1 );
+	// the chat sets hud_textscale while it draws; everything else uses hud_textsize
+	float s = hud_textscale.value > 1.01f ? hud_textscale.value : hud_textsize.value;
+	s = bound( 1.0f, s, 3.0f );
+	if( s < 1.01f )
+		return &con.chars[num];
+	if( !con.hudFont.valid || con.hudFontScale != s || con.hudFontNum != num )
+	{
+		float base = con_fontscale.value;
+		memset( &con.hudFont, 0, sizeof( con.hudFont ));
+		con_fontscale.value = base * s; // the loader reads the scale from this cvar
+		Con_LoadConsoleFont( num, &con.hudFont );
+		con_fontscale.value = base;
+		con.hudFontScale = s;
+		con.hudFontNum = num;
+	}
+	return con.hudFont.valid ? &con.hudFont : &con.chars[num];
+}
+
 void GAME_EXPORT Con_DrawStringLen( const char *pText, int *length, int *height )
 {
 	CL_DrawStringLen( con.curFont, pText, length, height, FONT_DRAW_UTF8 );
@@ -889,6 +937,9 @@ void Con_Init( void )
 	Cvar_RegisterVariable( &scr_conspeed );
 	Cvar_RegisterVariable( &con_notifytime );
 	Cvar_RegisterVariable( &con_fontsize );
+	Cvar_RegisterVariable( &hud_textscale );
+	Cvar_RegisterVariable( &hud_textsize );
+	Cvar_RegisterVariable( &con_window );
 	Cvar_RegisterVariable( &con_charset );
 	Cvar_RegisterVariable( &con_fontscale );
 	Cvar_RegisterVariable( &con_fontrender );
@@ -903,7 +954,7 @@ void Con_Init( void )
 	con.buffer = (char *)Z_Calloc( con.bufsize );
 	con.maxlines = CON_MAXLINES;
 	con.lines = (con_lineinfo_t *)Z_Calloc( con.maxlines * sizeof( *con.lines ));
-	con.lines_first = con.lines_count = 0;
+	con.lines_first = con.lines_count = 0; con_serial++;
 	con.num_times = CON_TIMES; // default as 4
 
 	Con_CheckResize();
@@ -2431,11 +2482,18 @@ void Con_DrawConsole( void )
 	// check for console width changes from a vid mode change
 	Con_CheckResize ();
 
-	if( cls.state == ca_connecting || cls.state == ca_connected )
+	if(( cls.state >= ca_connecting && cls.state <= ca_validate ) && CL_MenuShowsProgress( ) && cls.key_dest != key_console )
+	{
+		// the menu's loading dialog is up: no console over it unless opened with the console key
+		con.vislines = con.showlines = 0;
+	}
+	else if( cls.state == ca_connecting || cls.state == ca_connected )
 	{
 		if( !cl_allow_levelshots.value && !cls.timedemo )
 		{
-			if( cls.key_dest != key_console && Con_BackgroundMapActive( ))
+			// no full-screen console while connecting / loading (it then slid away when the
+			// game started); only when opened with the console key
+			if( cls.key_dest != key_console )
 				con.vislines = con.showlines = 0;
 			else con.vislines = con.showlines = refState.height;
 		}
@@ -2911,3 +2969,52 @@ void Test_RunCon( void )
 }
 
 #endif /* XASH_ENGINE_TESTS */
+
+
+/*
+==============================================================
+Window console API (menu): Sys_GetNativeObject( "ConsoleWindowAPI" )
+==============================================================
+*/
+#include "con_window_api.h"
+
+static unsigned int ConWin_Serial( void )
+{
+	return con_serial;
+}
+
+static int ConWin_NumLines( void )
+{
+	return con.initialized ? CON_LINES_COUNT : 0;
+}
+
+static const char *ConWin_Line( int i, int *length, int *wrapped )
+{
+	if( !con.initialized || i < 0 || i >= CON_LINES_COUNT )
+	{
+		if( length ) *length = 0;
+		if( wrapped ) *wrapped = 0;
+		return "";
+	}
+	if( length ) *length = (int)CON_LINES( i ).length;
+	if( wrapped ) *wrapped = CON_LINES( i ).wrapped ? 1 : 0;
+	return CON_LINES( i ).start;
+}
+
+static void ConWin_Complete( char *buf, int size )
+{
+	field_t input;
+	memset( &input, 0, sizeof( input ));
+	Q_strncpy( input.buffer, buf, sizeof( input.buffer ));
+	input.cursor = Q_strlen( input.buffer );
+	input.widthInChars = sizeof( input.buffer );
+	Con_CompleteCommand( &input, true ); // also prints the matches into the console
+	Q_strncpy( buf, ( input.buffer[0] == '\\' || input.buffer[0] == '/' ) ? input.buffer + 1 : input.buffer, size );
+}
+
+static con_window_api_t con_window_api = { CON_WINDOW_API_VERSION, ConWin_Serial, ConWin_NumLines, ConWin_Line, ConWin_Complete };
+
+void *Con_GetWindowAPI( void )
+{
+	return &con_window_api;
+}

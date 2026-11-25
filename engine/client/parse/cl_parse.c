@@ -929,7 +929,9 @@ static void CL_ParseServerData( sizebuf_t *msg, connprotocol_t proto )
 		S_StopBackgroundTrack ();
 	}
 
-	if( !cls.changedemo )
+	if( CL_MenuShowsProgress( ) && !cls.changedemo && !cl.background )
+		UI_ConnectionProgress_ParseServerInfo( cls.servername ); // the menu stays up with its loading dialog
+	else if( !cls.changedemo )
 		UI_SetActiveMenu( cl.background );
 	else if( !cls.demoplayback )
 		Key_SetKeyDest( key_menu );

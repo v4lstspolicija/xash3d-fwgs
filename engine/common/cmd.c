@@ -1246,7 +1246,7 @@ static void Cmd_ExecScript( const char *filename )
 
 	qboolean inserted;
 
-	if( f[len - 1] != '\n' )
+	if( len > 0 && f[len - 1] != '\n' )	// an empty .cfg: no byte before the file (CSJS)
 		inserted = Cbuf_InsertTextLen( "\n", 1, len + 1 ) && Cbuf_InsertTextLen( f, len, len );
 	else
 		inserted = Cbuf_InsertTextLen( f, len, len );

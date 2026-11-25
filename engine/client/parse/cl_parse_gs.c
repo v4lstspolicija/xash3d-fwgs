@@ -584,8 +584,17 @@ void CL_ParseGoldSrcServerMessage( sizebuf_t *msg )
 		case svc_disconnect:
 			s = MSG_ReadString( msg );
 			if( !COM_StringEmpty( s ))
+			{
+				string reason;
+
 				Con_Printf( "Server issued disconnect. Reason: %s\n", s );
-			CL_Drop ();
+				Q_strncpy( reason, s, sizeof( reason ));
+				CL_Drop ();
+				// kicked or banned: say why, like the Steam GameUI "Disconnected" dialog
+				if( !cls.demoplayback && UI_HasConnectionProgress( ))
+					UI_ShowMessageBox( va( "^3Server message^7\n%s", reason ));
+			}
+			else CL_Drop ();
 			Host_AbortCurrentFrame ();
 			break;
 		case svc_event:

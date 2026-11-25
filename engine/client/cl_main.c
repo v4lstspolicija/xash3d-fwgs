@@ -398,6 +398,8 @@ static int CL_GetFragmentSize( void *unused, fragsize_t mode )
 	}
 }
 
+static qboolean s_menu_progress; // see CL_BeginMenuProgress
+
 /*
 =====================
 CL_SignonReply
@@ -419,6 +421,13 @@ void CL_SignonReply( connprotocol_t proto )
 		break;
 	case 2:
 		SCR_EndLoadingPlaque();
+		// in the game: close the menu that showed the loading dialog
+		if( s_menu_progress )
+		{
+			s_menu_progress = false;
+			if( !cl.background )
+				UI_SetActiveMenu( false );
+		}
 		if( cl.proxy_redirect && !cls.spectator )
 			CL_Disconnect();
 		cl.proxy_redirect = false;
@@ -1508,6 +1517,98 @@ CL_Connect_f
 
 ================
 */
+/*
+=================
+menu loading dialog
+
+When the menu draws its own loading dialog (Steam GameUI style) the engine keeps
+the menu up while connecting, feeds the dialog and closes the menu once the
+player is in the game, instead of switching to the console.
+=================
+*/
+static qboolean s_menu_progress;
+static struct
+{
+	int      total;      // most files seen waiting at once
+	double   next;       // next update time
+	double   start;      // current file start time
+	float    startpct;
+	int      startbytes;
+	qboolean shown;
+	string   file;
+} s_dlui;
+
+qboolean CL_MenuShowsProgress( void )
+{
+	return s_menu_progress;
+}
+
+static qboolean CL_BeginMenuProgress( const char *server )
+{
+	memset( &s_dlui, 0, sizeof( s_dlui ));
+	s_menu_progress = UI_HasConnectionProgress( ) && !Host_IsDedicated( );
+
+	if( !s_menu_progress )
+		return false;
+
+	if( !UI_IsVisible( ))
+		UI_SetActiveMenu( true );
+	UI_ConnectionProgress_Connect( server );
+	return true;
+}
+
+void CL_UpdateConnectionProgress( void )
+{
+	char comment[128];
+	double now, elapsed;
+	float pct;
+	int secs = -1, speed = -1;
+
+	if( !s_menu_progress || cls.demoplayback || cls.state < ca_connected || cls.state == ca_active )
+		return;
+
+	if( scr_download.value < 0.0f || !host.downloadfile[0] || host.downloadcount <= 0 )
+	{
+		if( s_dlui.shown )
+		{
+			s_dlui.shown = false;
+			UI_ConnectionProgress_DownloadEnd( );
+		}
+		return;
+	}
+
+	now = Platform_DoubleTime( );
+	if( now < s_dlui.next )
+		return;
+	s_dlui.next = now + 0.1;
+
+	if( host.downloadcount > s_dlui.total )
+		s_dlui.total = host.downloadcount;
+
+	if( Q_strcmp( s_dlui.file, host.downloadfile ))
+	{
+		Q_strncpy( s_dlui.file, host.downloadfile, sizeof( s_dlui.file ));
+		s_dlui.start = now;
+		s_dlui.startpct = scr_download.value;
+		s_dlui.startbytes = host.downloadbytes;
+	}
+
+	pct = scr_download.value;
+	elapsed = now - s_dlui.start;
+
+	// time left from how fast this file's percentage grows
+	if( elapsed > 1.0 && pct > s_dlui.startpct + 0.5f )
+		secs = (int)(( 100.0f - pct ) * elapsed / ( pct - s_dlui.startpct ) + 0.5 );
+	if( host.downloadsize > 0 && elapsed > 0.5 )
+		speed = (int)(( host.downloadbytes - s_dlui.startbytes ) / elapsed );
+
+	// "seconds bytes size bytes-per-second", -1/0 when unknown; the menu formats it
+	Q_snprintf( comment, sizeof( comment ), "%d %d %d %d", secs, host.downloadbytes, host.downloadsize, speed );
+	UI_ConnectionProgress_Download( host.downloadfile, cls.servername, NULL,
+		s_dlui.total - host.downloadcount, s_dlui.total, comment );
+	s_dlui.shown = true;
+}
+
 static void CL_Connect_f( void )
 {
 	string	server;
@@ -1531,8 +1632,11 @@ static void CL_Connect_f( void )
 	CL_Disconnect();
 
 	// TESTTEST: a see console during connection
-	UI_SetActiveMenu( false );
-	Key_SetKeyDest( key_console );
+	if( !CL_BeginMenuProgress( server ))
+	{
+		UI_SetActiveMenu( false );
+		Key_SetKeyDest( key_console );
+	}
 
 	cls.state = ca_connecting;
 	cls.net_protocol = proto;
@@ -1799,6 +1903,12 @@ void CL_Disconnect( void )
 
 	cls.state = ca_disconnected;
 	memset( &cls.serveradr, 0, sizeof( cls.serveradr ));
+
+	// the menu's loading dialog: back to where the connection was started from
+	if( s_menu_progress || !cls.demoplayback )
+		UI_ConnectionProgress_Disconnect( );
+	s_menu_progress = false;
+	host.downloadbytes = host.downloadsize = 0;
 	cls.set_lastdemo = false;
 	cls.connect_retry = 0;
 	memset( &cls.bandwidth_test, 0, sizeof( cls.bandwidth_test ));
@@ -1979,8 +2089,11 @@ static void CL_Retry_f( void )
 	Con_Printf( "Commencing connection retry to %s\n", cls.servername );
 	CL_Disconnect();
 
-	UI_SetActiveMenu( false );
-	Key_SetKeyDest( key_console );
+	if( !CL_BeginMenuProgress( cls.servername ))
+	{
+		UI_SetActiveMenu( false );
+		Key_SetKeyDest( key_console );
+	}
 
 	cls.state = ca_connecting;
 	cls.connect_time = MAX_HEARTBEAT; // CL_CheckForResend() will fire immediately
@@ -2666,7 +2779,8 @@ static void CL_ClientConnect( connprotocol_t proto, const char *c, netadr_t from
 	}
 
 	CL_Reconnect( true );
-	UI_SetActiveMenu( cl.background );
+	if( !s_menu_progress )
+		UI_SetActiveMenu( cl.background );
 }
 
 static void CL_Print( const char *c, const char *args, netadr_t from, sizebuf_t *msg )
@@ -3456,6 +3570,9 @@ qboolean CL_PrecacheResources( void )
 {
 	resource_t	*pRes;
 
+	if( s_menu_progress && !cl.background )
+		UI_ConnectionProgress_Precache( );
+
 	// if we downloaded new WAD files or any other archives they must be added to searchpath
 	if( CL_ShouldRescanFilesystem( ))
 		FS_Rescan_f();
@@ -3931,6 +4048,9 @@ void Host_ClientFrame( void )
 
 	// in case we lost connection
 	CL_CheckForResend ();
+
+	// downloads for the menu's loading dialog
+	CL_UpdateConnectionProgress ();
 
 	// procssing resources on handle
 	while( CL_RequestMissingResources( ));

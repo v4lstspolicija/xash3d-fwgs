@@ -703,6 +703,14 @@ void *Sys_GetNativeObject( const char *obj )
 	if( !Q_strcmp( obj, "MenuFactory" ))
 		return UI_GetMenuFactory();
 
+#if !XASH_DEDICATED
+	if( !Q_strcmp( obj, "ConsoleWindowAPI" ))
+	{
+		void *Con_GetWindowAPI( void );
+		return Con_GetWindowAPI();
+	}
+#endif
+
 	void *ptr = FS_GetNativeObject( obj );
 
 	if( ptr )

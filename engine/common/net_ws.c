@@ -446,10 +446,13 @@ net_gai_state_t NET_StringToSockaddr( const char *s, struct sockaddr_storage *sa
 		}
 	}
 
-	if( copy[0] >= '0' && copy[0] <= '9' )
+	// a dotted IPv4 address; host names may start with a digit too ("811452.node35.example.pl"),
+	// those went to inet_addr and became 255.255.255.255
+	struct in_addr ip4;
+	if( copy[0] >= '0' && copy[0] <= '9' && inet_pton( AF_INET, copy, &ip4 ) == 1 )
 	{
 		((struct sockaddr_in *)sadr)->sin_family = AF_INET;
-		((struct sockaddr_in *)sadr)->sin_addr.s_addr = inet_addr( copy );
+		((struct sockaddr_in *)sadr)->sin_addr = ip4;
 	}
 	else
 	{

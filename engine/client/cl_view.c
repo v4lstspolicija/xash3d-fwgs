@@ -571,7 +571,8 @@ void V_PostRender( void )
 		UI_UpdateMenu( host.realtime );
 		Con_DrawVersion();
 		Con_DrawConsole();
-		Con_DrawDebug(); // must be last
+		if( !CL_MenuShowsProgress( ) || !UI_IsVisible( ))
+			Con_DrawDebug(); // must be last (the menu's loading dialog shows downloads itself)
 		Touch_Draw();
 		OSK_Draw();
 		Platform_DrawCursor();

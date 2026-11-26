@@ -1373,6 +1373,9 @@ int EXPORT Host_Main( int argc, char **argv, const char *progname, int bChangeGa
 
 		if( !host.config_executed )
 		{
+			// first start (no saved settings yet): the game's default keys, like GoldSrc does
+			if( !FS_FileExists( "config.cfg", true ) && FS_FileExists( "default.cfg", false ))
+				Cbuf_AddText( "exec default.cfg\n" );
 			Cbuf_AddText( "exec config.cfg\n" );
 			Cbuf_Execute();
 		}

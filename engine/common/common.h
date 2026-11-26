@@ -155,6 +155,12 @@ extern convar_t	host_developer;
 extern convar_t	host_limitlocal;
 extern convar_t	host_maxfps;
 extern convar_t	fps_override;
+
+// hitch recorder (host.c): a frame much longer than the frame rate's own writes what took
+// the time to hitches.log in the game folder; the slow parts note themselves here
+void Hitch_Phase( int phase );     // the frame's parts: HITCH_*
+void Hitch_Note( const char *what, const char *name, double seconds );
+enum { HITCH_INPUT, HITCH_SERVER, HITCH_CLIENTDLL, HITCH_PACKETS, HITCH_ENTITIES, HITCH_RENDER, HITCH_SOUND, HITCH_OTHER, HITCH_PHASES };
 extern convar_t	sys_timescale;
 extern convar_t	cl_filterstuffcmd;
 extern convar_t	rcon_password;
@@ -843,6 +849,7 @@ void GL_FreeImage( const char *name );
 void VID_Init( void );
 void VID_UpdateWindowInsets( void );
 void UI_SetActiveMenu( qboolean fActive );
+qboolean con_window_enabled( void ); // console key opens the menu's Console window
 void UI_ShowConnectionWarning( void );
 void Cmd_Null_f( void );
 void Rcon_Print( host_redirect_t *rd, const char *pMsg );

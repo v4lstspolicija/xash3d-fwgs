@@ -776,16 +776,19 @@ static void CL_ParseServerData( sizebuf_t *msg, connprotocol_t proto )
 	int	i, required_version;
 
 	HPAK_CheckSize( hpk_custom_file.string );
+	Cvar_DirectSet( &cl_downloadurl, "" ); // the server sends its own again (svc_resourcelocation)
 
 	switch( proto )
 	{
 	case PROTO_GOLDSRC:
 		required_version = PROTOCOL_GOLDSRC_VERSION;
 		Con_Reportf( "GoldSrc serverdata packet received.\n" );
+		CL_SetConnectStage( "Server answered: getting server info (map, players, list of files)" );
 		break;
 	default:
 		required_version = PROTOCOL_VERSION;
 		Con_Reportf( "Serverdata packet received.\n" );
+		CL_SetConnectStage( "Server answered: getting server info (map, players, list of files)" );
 		break;
 	}
 
@@ -821,7 +824,12 @@ static void CL_ParseServerData( sizebuf_t *msg, connprotocol_t proto )
 		MSG_SeekToBit( msg, sizeof( uint8_t ) << 3, SEEK_CUR ); // quake leftover, coop flag
 
 		Q_strncpy( gamefolder, MSG_ReadString( msg ), sizeof( gamefolder ));
-		Con_Printf( "Remote host: %s\n", MSG_ReadString( msg ));
+		{
+			extern char cl_remote_host[128];
+			const char *h = MSG_ReadString( msg );
+			Q_strncpy( cl_remote_host, h, sizeof( cl_remote_host ));
+			Con_Printf( "Remote host: %s\n", h );
+		}
 		// map name is sent as maps/<name>.bsp, only strip the maps/ prefix to keep subdirectories intact
 		s = MSG_ReadString( msg );
 		if( !Q_strnicmp( s, "maps/", 5 ))
@@ -1395,6 +1403,14 @@ static void CL_UpdateUserinfo( sizebuf_t *msg, connprotocol_t proto )
 
 		if( active && slot == cl.playernum )
 			gameui.playerinfo = *player;
+
+		// Steam login: the Steam helper saves this player's avatar for the scoreboard
+		if( active && proto == PROTO_GOLDSRC )
+		{
+			const char *sid = Info_ValueForKey( player->userinfo, "*sid" );
+			if( sid[0] >= '1' && sid[0] <= '9' )
+				Cbuf_AddTextf( "steam_avatar %s\n", sid );
+		}
 	}
 
 
@@ -1693,6 +1709,7 @@ void CL_RegisterResources( sizebuf_t *msg, connprotocol_t proto )
 		if( !cl.video_prepped && !cl.audio_prepped )
 		{
 			Con_Printf( "Setting up renderer...\n" );
+			CL_SetConnectStage( "Loading the map" );
 
 			// load tempent sprites (glowshell, muzzleflashes etc)
 			CL_LoadClientSprites ();
@@ -1737,8 +1754,13 @@ void CL_RegisterResources( sizebuf_t *msg, connprotocol_t proto )
 				int32_t crc = cl.worldmapCRC;
 				COM_Munge2((byte*)&crc, sizeof( crc ), ( 0xff - cl.servercount ) & 0xff );
 				MSG_WriteStringf( msg, "spawn %i %i", cl.servercount, crc );
+				CL_SetConnectStage( "Map loaded: waiting for the server to put you in the game" );
 			}
-			else MSG_WriteStringf( msg, "spawn %i", cl.servercount );
+			else
+			{
+				MSG_WriteStringf( msg, "spawn %i", cl.servercount );
+				CL_SetConnectStage( "Map loaded: waiting for the server to put you in the game" );
+			}
 		}
 	}
 	else
@@ -1853,6 +1875,7 @@ void CL_ParseResourceList( sizebuf_t *msg, connprotocol_t proto )
 
 	CL_ParseConsistencyInfo( msg, proto );
 
+	CL_SetConnectStage( "Checking which of the server's files you need" );
 	CL_StartResourceDownloading( "Verifying and downloading resources...\n", false );
 }
 
@@ -1922,6 +1945,59 @@ static void CL_ParseVoiceData( sizebuf_t *msg, connprotocol_t proto )
 
 /*
 ==================
+CL_RememberDownloadURL
+
+the server's download address (sv_downloadurl) for the menu: the loading window shows it
+(cl_downloadurl) and the server browser's Game Info shows it for servers joined before
+(downloadurls.lst: "ip:port url" lines)
+==================
+*/
+static void CL_RememberDownloadURL( const char *url )
+{
+	const char *adr = NET_AdrToString( cls.netchan.remote_address );
+	char line[512], *old, *p;
+	string out;
+	fs_offset_t len = 0;
+	file_t *f;
+	int lines = 0;
+
+	Cvar_DirectSet( &cl_downloadurl, url );
+	if( COM_StringEmptyOrNULL( adr ) || Q_strchr( adr, ' ' ) || Q_strpbrk( url, "\r\n" ))
+		return;
+
+	old = (char *)FS_LoadFile( "downloadurls.lst", &len, true );
+	f = FS_Open( "downloadurls.lst", "w", true );
+	if( !f )
+	{
+		if( old ) Mem_Free( old );
+		return;
+	}
+	FS_Printf( f, "%s %s\n", adr, url );
+	// the other servers' lines, newest first, at most 500
+	for( p = old; p && *p && lines < 500; )
+	{
+		char *end = Q_strchr( p, '\n' );
+		size_t n = end ? (size_t)( end - p ) : Q_strlen( p );
+		if( n > 0 && n < sizeof( line ))
+		{
+			memcpy( line, p, n );
+			line[n] = 0;
+			Q_snprintf( out, sizeof( out ), "%s ", adr );
+			if( Q_strncmp( line, out, Q_strlen( out )))
+			{
+				FS_Printf( f, "%s\n", line );
+				lines++;
+			}
+		}
+		if( !end ) break;
+		p = end + 1;
+	}
+	FS_Close( f );
+	if( old ) Mem_Free( old );
+}
+
+/*
+==================
 CL_ParseResLocation
 
 ==================
@@ -1937,11 +2013,18 @@ static void CL_ParseResLocation( sizebuf_t *msg )
 		return;
 	}
 
+	{
+		char shown[260];
+		Q_strncpy( shown, data, sizeof( shown ));
+		COM_RemoveLineFeed( shown, sizeof( shown ));
+		CL_RememberDownloadURL( shown );
+	}
+
 	while(( data = COM_ParseFile( data, token, sizeof( token ))))
 	{
 		Con_Reportf( "Adding %s as download location\n", token );
-		cl.http_download = true;
-		HTTP_AddCustomServer( token );
+		if( HTTP_AddCustomServer( token ))
+			cl.http_download = true;
 	}
 }
 

@@ -146,6 +146,134 @@ static qboolean Mod_SpriteSearchForTextureReplacement( char *out, size_t size, c
 	return false;
 }
 
+// HUD sprites are 640-pixel art drawn 2x or more on big (Retina) screens: the GPU's bilinear stretch
+// makes them soft, so they are made bigger once here with a sharper bicubic filter (alpha-premultiplied)
+// and drawn 1:1. hud_sprite_upscale 0 turns it off (for sprites loaded after that)
+CVAR_DEFINE_AUTO( hud_sprite_upscale, "1", FCVAR_ARCHIVE, "make HUD sprites sharper on big screens (sharper bicubic upscale)" );
+
+static void SPR_CubicWeights( float t, float w[4] )
+{
+	const float a = -0.6f; // Catmull-Rom is -0.5: a little crisper
+	float x;
+	x = 1.0f + t; w[0] = (( a * x - 5.0f * a ) * x + 8.0f * a ) * x - 4.0f * a;
+	x = t;        w[1] = (( a + 2.0f ) * x - ( a + 3.0f )) * x * x + 1.0f;
+	x = 1.0f - t; w[2] = (( a + 2.0f ) * x - ( a + 3.0f )) * x * x + 1.0f;
+	x = 2.0f - t; w[3] = (( a * x - 5.0f * a ) * x + 8.0f * a ) * x - 4.0f * a;
+}
+
+static qboolean SPR_UpscaleRGBA( rgbdata_t *pic, int k )
+{
+	int w = pic->width, h = pic->height, W = w * k, H = h * k;
+	float *pm, *tmp;
+	byte *dst;
+
+	if( pic->type != PF_RGBA_32 || W > 4096 || H > 4096 || w < 2 || h < 2 )
+		return false;
+
+	pm = Mem_Malloc( host.imagepool, sizeof( float ) * 4 * w * h );
+	tmp = Mem_Malloc( host.imagepool, sizeof( float ) * 4 * W * h );
+	dst = Mem_Malloc( host.imagepool, W * H * 4 );
+
+	for( int i = 0; i < w * h; i++ )
+	{
+		float a = pic->buffer[i * 4 + 3] / 255.0f;
+		pm[i * 4 + 0] = pic->buffer[i * 4 + 0] * a;
+		pm[i * 4 + 1] = pic->buffer[i * 4 + 1] * a;
+		pm[i * 4 + 2] = pic->buffer[i * 4 + 2] * a;
+		pm[i * 4 + 3] = pic->buffer[i * 4 + 3];
+	}
+
+	// across
+	for( int X = 0; X < W; X++ )
+	{
+		float sx = ( X + 0.5f ) / k - 0.5f, wx[4];
+		int x0 = (int)floorf( sx );
+		SPR_CubicWeights( sx - x0, wx );
+		for( int y = 0; y < h; y++ )
+		{
+			float acc[4] = { 0 };
+			for( int i = 0; i < 4; i++ )
+			{
+				const float *p = pm + ( y * w + bound( 0, x0 - 1 + i, w - 1 )) * 4;
+				acc[0] += p[0] * wx[i]; acc[1] += p[1] * wx[i]; acc[2] += p[2] * wx[i]; acc[3] += p[3] * wx[i];
+			}
+			memcpy( tmp + ( y * W + X ) * 4, acc, sizeof( acc ));
+		}
+	}
+
+	// down
+	for( int Y = 0; Y < H; Y++ )
+	{
+		float sy = ( Y + 0.5f ) / k - 0.5f, wy[4];
+		int y0 = (int)floorf( sy );
+		SPR_CubicWeights( sy - y0, wy );
+		for( int X = 0; X < W; X++ )
+		{
+			float acc[4] = { 0 };
+			for( int j = 0; j < 4; j++ )
+			{
+				const float *p = tmp + ( bound( 0, y0 - 1 + j, h - 1 ) * W + X ) * 4;
+				acc[0] += p[0] * wy[j]; acc[1] += p[1] * wy[j]; acc[2] += p[2] * wy[j]; acc[3] += p[3] * wy[j];
+			}
+			float a = bound( 0.0f, acc[3], 255.0f );
+			byte *o = dst + ( Y * W + X ) * 4;
+			if( a < 0.5f )
+			{
+				o[0] = o[1] = o[2] = o[3] = 0;
+				continue;
+			}
+			float inv = 255.0f / a;
+			o[0] = (byte)bound( 0.0f, acc[0] * inv + 0.5f, 255.0f );
+			o[1] = (byte)bound( 0.0f, acc[1] * inv + 0.5f, 255.0f );
+			o[2] = (byte)bound( 0.0f, acc[2] * inv + 0.5f, 255.0f );
+			o[3] = (byte)( a + 0.5f );
+		}
+	}
+
+	Mem_Free( pm );
+	Mem_Free( tmp );
+	Mem_Free( pic->buffer );
+	pic->buffer = dst;
+	pic->width = W;
+	pic->height = H;
+	pic->size = W * H * 4;
+	return true;
+}
+
+// how many times bigger the HUD is drawn than its sprites (1: no upscale)
+static int SPR_HudUpscale( void )
+{
+	float s;
+	if( !hud_sprite_upscale.value )
+		return 1;
+	s = clgame.scrInfo.iWidth > 0 ? refState.width / (float)clgame.scrInfo.iWidth : 1.0f;
+	return bound( 1, (int)( s + 0.75f ), 4 );
+}
+
+static int SPR_LoadHudTexture( const char *texname, const void *pin, size_t size, uint flags )
+{
+	int k = SPR_HudUpscale();
+	rgbdata_t *pic;
+	int tex;
+
+	if( k <= 1 )
+		return ref.dllFuncs.GL_LoadTexture( texname, pin, size, flags );
+
+	pic = FS_LoadImage( texname, pin, size );
+	if( !pic )
+		return ref.dllFuncs.GL_LoadTexture( texname, pin, size, flags );
+
+	Image_Process( &pic, 0, 0, IMAGE_FORCE_RGBA, 0.0f );
+	if( !SPR_UpscaleRGBA( pic, k ))
+	{
+		FS_FreeImage( pic );
+		return ref.dllFuncs.GL_LoadTexture( texname, pin, size, flags );
+	}
+	tex = ref.dllFuncs.GL_LoadTextureFromBuffer( texname, pic, flags, false );
+	FS_FreeImage( pic );
+	return tex;
+}
+
 static const byte *Mod_SpriteLoadFrame( model_t *mod, const void *pin, mspriteframe_t **ppframe, int num )
 {
 	dspriteframe_t pinframe;
@@ -163,7 +291,7 @@ static const byte *Mod_SpriteLoadFrame( model_t *mod, const void *pin, mspritefr
 	if( FBitSet( mod->flags, MODEL_CLIENT )) // it's a HUD sprite
 	{
 		Q_snprintf( texname, sizeof( texname ), "#HUD/%s(%s:%i%i).spr", sprite_name, group_suffix, num / 10, num % 10 );
-		gl_texturenum = ref.dllFuncs.GL_LoadTexture( texname, pin, pinframe.width * pinframe.height * bytes, r_texFlags );
+		gl_texturenum = SPR_LoadHudTexture( texname, pin, pinframe.width * pinframe.height * bytes, r_texFlags );
 	}
 	else
 	{

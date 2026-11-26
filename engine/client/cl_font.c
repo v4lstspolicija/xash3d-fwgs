@@ -16,6 +16,7 @@ GNU General Public License for more details.
 #include "common.h"
 #include "filesystem.h"
 #include "client.h"
+#include "cl_ttf.h"
 #include "qfont.h"
 #include "swaplib.h"
 
@@ -191,6 +192,15 @@ static int CL_CalcTabStop( const cl_font_t *font, int x )
 
 int CL_DrawCharacter( float x, float y, int number, const rgba_t color, cl_font_t *font, int flags )
 {
+	// HUD text (scoreboard, HUD and center messages, menus of plugins...): Verdana Bold like Windows,
+	// sharp at the screen's real resolution (cl_ttf.c), not the bitmap font stretched
+	if( font == &cls.creditsFont && FBitSet( flags, FONT_DRAW_HUD ) && TTF_Active( ))
+	{
+		if( number == '\t' )
+			return CL_CalcTabStop( font, x );
+		return TTF_DrawChar( x, y, number, color, FBitSet( flags, FONT_DRAW_UTF8 ) != 0 );
+	}
+
 	if( !font || !font->valid || y < -font->charHeight )
 		return 0;
 
@@ -245,6 +255,9 @@ int CL_DrawCharacter( float x, float y, int number, const rgba_t color, cl_font_
 
 int CL_DrawString( float x, float y, const char *s, const rgba_t color, cl_font_t *font, int flags )
 {
+	if( font == &cls.creditsFont && FBitSet( flags, FONT_DRAW_HUD ) && TTF_Active( ))
+		return TTF_DrawString( x, y, s, color, flags );
+
 	int draw_len = 0;
 
 	if( !font || !font->valid )
@@ -326,6 +339,12 @@ void CL_DrawCharacterLen( cl_font_t *font, int number, int *width, int *height )
 
 void CL_DrawStringLen( cl_font_t *font, const char *s, int *width, int *height, int flags )
 {
+	if( font == &cls.creditsFont && FBitSet( flags, FONT_DRAW_HUD ) && TTF_Active( ))
+	{
+		TTF_DrawStringLen( s, width, height, flags );
+		return;
+	}
+
 	int draw_len = 0;
 
 	if( !font || !font->valid )

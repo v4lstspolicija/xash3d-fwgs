@@ -694,6 +694,7 @@ extern convar_t	mp_decals;
 extern convar_t	cl_logomaxdim;
 extern convar_t	cl_allow_download;
 extern convar_t	cl_download_ingame;
+extern convar_t	cl_downloadurl;
 extern convar_t	cl_nopred;
 extern convar_t	cl_timeout;
 extern convar_t	cl_interp;
@@ -800,6 +801,8 @@ void CL_SignonReply( connprotocol_t proto );
 void CL_ClearState( void );
 void CL_SetCheatState( qboolean multiplayer, qboolean allow_cheats );
 void CL_SendGoldSrcConnectPacket( netadr_t adr, int challenge, const void *ticket, size_t ticketlen );
+void CL_SetConnectStage( const char *fmt, ... ) FORMAT_CHECK( 1 );
+void CL_NoteSteamReject( const char *reason );
 void CL_NotifyServerListResponse( void );
 qboolean CL_NetRequestSend( net_request_t *nr );
 void CL_Escape_f( void );
@@ -995,6 +998,7 @@ int R_GetSpriteTexture( const model_t *m_pSpriteModel, int frame );
 //
 void CL_InitNetgraph( void );
 void SCR_DrawNetGraph( void );
+void SCR_DrawNetGraphMenu( void );
 
 //
 // cl_view.c

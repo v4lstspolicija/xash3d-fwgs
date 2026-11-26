@@ -445,6 +445,8 @@ direction is negative for wheel down, otherwise wheel up
 */
 void IN_MWheelEvent( int y )
 {
+	if( !y )
+		return; // a sideways-only scroll (trackpad): it was taken as wheel down, lists jumped
 	int b = y > 0 ? K_MWHEELUP : K_MWHEELDOWN;
 
 	VGui_MWheelEvent( y );

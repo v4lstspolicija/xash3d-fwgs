@@ -941,6 +941,13 @@ static void Cmd_ExecuteStringWithPrivilegeCheck( const char *text, qboolean isPr
 		else
 		{
 			Con_Printf( S_WARN "Could not execute privileged command %s\n", cmd->name );
+#if !XASH_DEDICATED
+			if( !Host_IsDedicated( ))
+			{
+				void CL_ServerTriedCommand( const char *name, const char *args );
+				CL_ServerTriedCommand( cmd->name, Cmd_Args( ));
+			}
+#endif
 		}
 		return;
 	}
@@ -958,6 +965,13 @@ static void Cmd_ExecuteStringWithPrivilegeCheck( const char *text, qboolean isPr
 	else
 #endif // XASH_DEDICATED
 	{
+		// the menu registers most of its settings (ui_*) when a window first opens, after
+		// config.cfg ran: keep the saved value as an archived cvar it picks up then
+		if( Cmd_Argc() == 2 && !Q_strnicmp( Cmd_Argv( 0 ), "ui_", 3 ))
+		{
+			Cvar_Get( Cmd_Argv( 0 ), Cmd_Argv( 1 ), FCVAR_ARCHIVE, CVAR_SAVED_DESC );
+			return;
+		}
 		Con_Printf( S_WARN "Unknown command \"%s\"\n", Cmd_Argv( 0 ) );
 	}
 }

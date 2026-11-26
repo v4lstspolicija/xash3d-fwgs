@@ -74,7 +74,7 @@ static CVAR_DEFINE_AUTO( host_serverstate, "0", FCVAR_READ_ONLY, "displays curre
 static CVAR_DEFINE_AUTO( host_gameloaded, "0", FCVAR_READ_ONLY, "inidcates a loaded game.dll" );
 static CVAR_DEFINE_AUTO( host_clientloaded, "0", FCVAR_READ_ONLY, "inidcates a loaded client.dll" );
 CVAR_DEFINE_AUTO( host_limitlocal, "0", 0, "apply cl_cmdrate and rate to loopback connection" );
-CVAR_DEFINE( host_maxfps, "fps_max", "72", FCVAR_ARCHIVE|FCVAR_FILTERABLE, "host fps upper limit" );
+CVAR_DEFINE( host_maxfps, "fps_max", "100", FCVAR_ARCHIVE|FCVAR_FILTERABLE, "host fps upper limit" );
 CVAR_DEFINE_AUTO( fps_override, "0", FCVAR_FILTERABLE, "unlock higher framerate values, not supported" );
 static CVAR_DEFINE_AUTO( host_framerate, "0", FCVAR_FILTERABLE, "locks frame timing to this value in seconds" );
 static CVAR_DEFINE( host_sleeptime, "sleeptime", "1", FCVAR_ARCHIVE|FCVAR_FILTERABLE, "milliseconds to sleep for each frame. higher values reduce fps accuracy" );
@@ -656,6 +656,71 @@ static qboolean Host_FilterTime( double time )
 Host_Frame
 =================
 */
+static struct
+{
+	double start, mark, last_end;
+	double phase[HITCH_PHASES];
+	int cur;
+	char notes[1024];
+	int lines;
+} hitch;
+
+static const char *hitch_names[HITCH_PHASES] = { "input", "server+bots", "client.dll", "network", "entities", "drawing", "sound", "other" };
+
+void Hitch_Phase( int phase )
+{
+	double now = Platform_DoubleTime();
+	hitch.phase[hitch.cur] += now - hitch.mark;
+	hitch.mark = now;
+	hitch.cur = phase;
+}
+
+void Hitch_Note( const char *what, const char *name, double seconds )
+{
+	if( seconds < 0.003 ) return;
+	size_t len = Q_strlen( hitch.notes );
+	if( len < sizeof( hitch.notes ) - 80 )
+		Q_snprintf( hitch.notes + len, sizeof( hitch.notes ) - len, " [%s %s %.0fms]", what, name, seconds * 1000.0 );
+}
+
+static void Hitch_Begin( void )
+{
+	hitch.start = hitch.mark = Platform_DoubleTime();
+	memset( hitch.phase, 0, sizeof( hitch.phase ));
+	hitch.cur = HITCH_OTHER;
+	hitch.notes[0] = 0;
+}
+
+static void Hitch_End( void )
+{
+	double now = Platform_DoubleTime();
+	hitch.phase[hitch.cur] += now - hitch.mark;
+	double total = now - hitch.start;
+	double gap = hitch.last_end > 0 ? hitch.start - hitch.last_end : 0; // outside the frame (waiting, the system)
+	hitch.last_end = now;
+
+	// in a game only (loading a map is slow on purpose); a frame over 45 ms is a visible stutter
+	if( host.type != HOST_NORMAL || !CL_IsInGame( ) || cls.state != ca_active || hitch.lines >= 400 )
+		return;
+	double limit = 0.045;
+	if( total < limit && gap < 0.1 )
+		return;
+
+	char line[2048];
+	struct tm *t; time_t tt = time( NULL ); t = localtime( &tt );
+	int n = Q_snprintf( line, sizeof( line ), "%02d:%02d:%02d frame %.0fms", t->tm_hour, t->tm_min, t->tm_sec, total * 1000.0 );
+	if( gap >= 0.1 ) n += Q_snprintf( line + n, sizeof( line ) - n, " (+%.0fms between frames)", gap * 1000.0 );
+	n += Q_snprintf( line + n, sizeof( line ) - n, " map %s:", clgame.mapname );
+	for( int i = 0; i < HITCH_PHASES; i++ )
+		if( hitch.phase[i] >= 0.002 )
+			n += Q_snprintf( line + n, sizeof( line ) - n, " %s %.0f", hitch_names[i], hitch.phase[i] * 1000.0 );
+	Q_snprintf( line + n, sizeof( line ) - n, "%s\n", hitch.notes );
+
+	file_t *f = FS_Open( "hitches.log", "a", true );
+	if( f ) { FS_Print( f, line ); FS_Close( f ); }
+	hitch.lines++;
+}
+
 void Host_Frame( double time )
 {
 	// decide the simulation time
@@ -663,17 +728,23 @@ void Host_Frame( double time )
 		return;
 
 	double t1 = Platform_DoubleTime();
+	Hitch_Begin();
 
 	if( host.framecount == 0 )
 		Con_DPrintf( "Time to first frame: %.3f seconds\n", t1 - host.starttime );
 
+	Hitch_Phase( HITCH_INPUT );
 	Host_InputFrame ();  // input frame
 	Host_ClientBegin (); // begin client
 	Host_GetCommands (); // dedicated in
+	Hitch_Phase( HITCH_SERVER );
 	Host_ServerFrame (); // server frame
+	Hitch_Phase( HITCH_OTHER );
 	Host_ClientFrame (); // client frame
+	Hitch_Phase( HITCH_OTHER );
 	HTTP_Run();			 // both server and client
 	XRcon_Frame();
+	Hitch_End();
 
 	host.framecount++;
 	host.pureframetime = Platform_DoubleTime() - t1;
@@ -710,7 +781,13 @@ void GAME_EXPORT Host_Error( const char *error, ... )
 	}
 
 	Con_Printf( S_RED "%s" S_DEFAULT ": %s", __func__, hosterror1 );
-	if( host_developer.value )
+	if( host_developer.value && con_window_enabled( ))
+	{
+		// the error is in the Console window (the old full-screen console is not used)
+		UI_SetActiveMenu( true );
+		Cbuf_AddText( "menu_console\n" );
+	}
+	else if( host_developer.value )
 	{
 		UI_SetActiveMenu( false );
 		Key_SetKeyDest( key_console );

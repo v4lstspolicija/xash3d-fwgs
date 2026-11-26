@@ -21,6 +21,7 @@ GNU General Public License for more details.
 
 #include "common.h"
 #include "client.h"
+#include "cl_ttf.h"
 #include "const.h"
 #include "triangleapi.h"
 #include "r_studioint.h"
@@ -292,9 +293,13 @@ CL_CenterPrint
 print centerscreen message
 =============
 */
+static float s_centerPrintY = 0.25f; // where it was asked for: the TrueType text has its own height
+
 void CL_CenterPrint( const char *text, float y )
 {
 	cl_font_t *font = Con_GetCurFont();
+
+	s_centerPrintY = y;
 
 	if( COM_StringEmptyOrNULL( text ) || !font || !font->valid )
 		return;
@@ -444,6 +449,33 @@ void CL_DrawCenterPrint( void )
 	{
 		// time expired
 		clgame.centerPrint.time = 0.0f;
+		return;
+	}
+
+	// "The bomb has been planted!" etc. in the HUD's TrueType font, sized like the rest of the HUD
+	// (the small bitmap console font was drawn at Retina pixel size: half as big, hard to read)
+	if( TTF_Active( ))
+	{
+		char lines[MAX_LINELENGTH * 4];
+		int lineW, lineH, count = 1;
+		Q_strncpy( lines, clgame.centerPrint.message, sizeof( lines ));
+		for( char *c = lines; *c; c++ )
+			if( *c == '\n' && c[1] ) count++;
+		TTF_DrawStringLen( "M", NULL, &lineH, FONT_DRAW_UTF8 | FONT_DRAW_HUD );
+		lineH = Q_max( 1, lineH );
+		float ty = CL_AdjustYPos( s_centerPrintY, lineH * count );
+		for( char *ln = lines; ln && *ln; )
+		{
+			char *next = Q_strchr( ln, '\n' );
+			if( next ) *next++ = 0;
+			if( *ln )
+			{
+				TTF_DrawStringLen( ln, &lineW, NULL, FONT_DRAW_UTF8 | FONT_DRAW_HUD );
+				TTF_DrawString(( clgame.scrInfo.iWidth - lineW ) * 0.5f, ty, ln, g_color_table[7], FONT_DRAW_UTF8 | FONT_DRAW_HUD );
+			}
+			ty += lineH;
+			ln = next;
+		}
 		return;
 	}
 
@@ -1671,6 +1703,18 @@ int GAME_EXPORT CL_GetScreenInfo( SCREENINFO *pscrinfo )
 		scale_factor = refState.width / hud_scale.value;
 		apply_scale_factor = scale_factor > 1.0f;
 	}
+	else if( scale_factor == 0.0f && refState.scale_x > 1.01f && refState.scale_y > 1.01f )
+	{
+		// 0 = auto: on a Retina screen the HUD is drawn at the window's size, so radar,
+		// health, money and icons are as big as the Windows game shows them in a window
+		// that size (they were half as big: drawn at 2940x1602 for a 1470x801 window)
+		float scaled_width = (float)refState.width / refState.scale_x;
+		if( scaled_width >= hud_scale_minimal_width.value )
+		{
+			scale_factor = refState.scale_x;
+			apply_scale_factor = true;
+		}
+	}
 	else if( scale_factor && scale_factor != 1.0f )
 	{
 		float scaled_width = (float)refState.width / scale_factor;
@@ -1690,6 +1734,9 @@ int GAME_EXPORT CL_GetScreenInfo( SCREENINFO *pscrinfo )
 		clgame.scrInfo.iHeight = refState.height;
 		ClearBits( clgame.scrInfo.iFlags, SCRINFO_STRETCHED );
 	}
+
+	// HUD text sizes from the TrueType font when it draws the HUD text (cl_ttf.c)
+	TTF_ScreenInfo( &clgame.scrInfo );
 
 	if( !pscrinfo ) return 0;
 
@@ -1962,10 +2009,16 @@ drawing string like a console string
 cl_font_t *Con_GetHudFont( int num );
 int GAME_EXPORT pfnDrawConsoleString( int x, int y, char *string )
 {
-	cl_font_t *font = Con_GetHudFont( con_fontsize.value ); // bigger while hud_textscale > 1 (chat)
+	cl_font_t *font;
 	rgba_t color;
 	Vector4Copy( clgame.ds.textColor, color );
 	Vector4Set( clgame.ds.textColor, 255, 255, 255, 255 );
+
+	// Verdana Bold with a shadow, like the Windows game (cl_ttf.c)
+	if( TTF_Active( ))
+		return x + TTF_DrawString( x, y, string, color, FONT_DRAW_UTF8 | FONT_DRAW_HUD );
+
+	font = Con_GetHudFont( con_fontsize.value ); // bigger while hud_textscale > 1 (chat)
 
 	return x + CL_DrawString( x, y, string, color, font, FONT_DRAW_UTF8 | FONT_DRAW_HUD );
 }
@@ -1995,7 +2048,14 @@ compute string length in screen pixels
 */
 void GAME_EXPORT pfnDrawConsoleStringLen( const char *pText, int *length, int *height )
 {
-	cl_font_t *font = Con_GetHudFont( con_fontsize.value ); // bigger while hud_textscale > 1 (chat)
+	cl_font_t *font;
+
+	if( TTF_Active( ))
+	{
+		TTF_DrawStringLen( pText, length, height, FONT_DRAW_UTF8 | FONT_DRAW_HUD );
+		return;
+	}
+	font = Con_GetHudFont( con_fontsize.value ); // bigger while hud_textscale > 1 (chat)
 
 	if( height ) *height = font->charHeight;
 	CL_DrawStringLen( font, pText, length, NULL, FONT_DRAW_UTF8 | FONT_DRAW_HUD );
@@ -2013,11 +2073,16 @@ static void GAME_EXPORT pfnConsolePrint( const char *string )
 	if( COM_StringEmptyOrNULL( string ))
 		return;
 
-	// WON GoldSrc behavior
+	// notify messages (marked 1: "X connected", HUD_PRINTNOTIFY) go to the console like on the
+	// Windows game; they were the debug line at the top-left corner, in every game
 	if( string[0] != 1 )
 		Con_Printf( "%s", string );
 	else
-		Con_NPrintf( 0, "%s", string + 1 );
+	{
+		// they come without a line end ("Player is joining the Counter-Terrorist force"): one line each
+		size_t len = Q_strlen( string + 1 );
+		Con_Printf( "%s%s", string + 1, len && string[len] == '\n' ? "" : "\n" );
+	}
 }
 
 /*

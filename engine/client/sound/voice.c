@@ -31,6 +31,23 @@ static CVAR_DEFINE_AUTO( voice_transmit_scale, "1.0", FCVAR_PRIVILEGED | FCVAR_A
 static CVAR_DEFINE_AUTO( voice_avggain, "0.5", FCVAR_PRIVILEGED | FCVAR_ARCHIVE, "automatic voice gain control (average)" );
 static CVAR_DEFINE_AUTO( voice_maxgain, "5.0", FCVAR_PRIVILEGED | FCVAR_ARCHIVE, "automatic voice gain control (maximum)" );
 static CVAR_DEFINE_AUTO( voice_inputfromfile, "0", FCVAR_PRIVILEGED, "input voice from voice_input.wav" );
+// the Options > Voice "Test microphone" button, like the Windows game: what the microphone hears is played
+// back here at once (no server needed, in the menu too) and its level goes to voice_test_level (0..1)
+static CVAR_DEFINE_AUTO( voice_test, "0", FCVAR_PRIVILEGED, "1 = play the microphone back to you (Options > Voice > Test microphone)" );
+static CVAR_DEFINE_AUTO( voice_test_level, "0", 0, "microphone level while voice_test is on, 0 to 1" );
+static CVAR_DEFINE_AUTO( voice_boost, "0", FCVAR_ARCHIVE, "boost microphone gain (x2), like the Windows option" );
+
+#define VOICE_TEST_CHANNEL (-5) // raw sound channel of the test (-1, -2: soundtracks)
+#define VOICE_TEST_RATE    22050
+#define VOICE_TEST_FRAME   512
+
+static struct
+{
+	qboolean on;
+	qboolean own_device; // opened the microphone for the test (not in a game): close it after
+	float    level;
+	uint     rate, width, frame; // the voice format before the test, to put back
+} voice_test_state;
 
 static void Voice_StartChannel( uint samples, byte *data, int entnum );
 
@@ -455,7 +472,7 @@ static uint Voice_GetOpusCompressedData( byte *out, uint maxsize, uint *frames )
 		int bytes;
 
 		if( !voice.input_file )
-			Voice_ApplyGainAdjust((int16_t *)( voice.input_buffer + ofs ), voice.frame_size, voice_transmit_scale.value );
+			Voice_ApplyGainAdjust((int16_t *)( voice.input_buffer + ofs ), voice.frame_size, voice_transmit_scale.value * ( voice_boost.value ? 2.0f : 1.0f ));
 
 		bytes = opus_custom_encode( voice.encoder, (const int16_t *)( voice.input_buffer + ofs ),
 					    voice.frame_size, out + size + sizeof( uint16_t ), maxsize );
@@ -546,7 +563,7 @@ static uint Voice_GetGSCompressedData( byte *out, uint maxsize, uint *frames )
 		}
 
 		if( !voice.input_file )
-			Voice_ApplyGainAdjust( samples, frame_size_samples, voice_transmit_scale.value );
+			Voice_ApplyGainAdjust( samples, frame_size_samples, voice_transmit_scale.value * ( voice_boost.value ? 2.0f : 1.0f ));
 
 		bytes = opus_encode( voice.gs_encoder, samples,
 				     frame_size_samples, out + size + 4, maxsize - 4 );
@@ -821,6 +838,98 @@ qboolean Voice_IsRecording( void )
 	return voice.is_recording;
 }
 
+static void Voice_TestStop( void )
+{
+	if( !voice_test_state.on )
+		return;
+	voice_test_state.on = false;
+	voice_test_state.level = 0.0f;
+	Cvar_DirectSet( &voice_test_level, "0" );
+
+	if( !voice.is_recording )
+		VoiceCapture_Activate( false );
+	if( voice_test_state.own_device )
+	{
+		VoiceCapture_Shutdown();
+		voice.device_opened = false;
+		voice.samplerate = voice_test_state.rate;
+		voice.width = voice_test_state.width;
+		voice.frame_size = voice_test_state.frame;
+	}
+	voice_test_state.own_device = false;
+	VoiceCapture_Lock( true );
+	voice.input_buffer_pos = 0;
+	VoiceCapture_Lock( false );
+}
+
+static void Voice_TestStart( void )
+{
+	if( voice_test_state.on )
+		return;
+
+	// in a game the microphone is open already (in the game's format); in the menu open it now
+	if( !voice.device_opened )
+	{
+		voice_test_state.rate = voice.samplerate;
+		voice_test_state.width = voice.width;
+		voice_test_state.frame = voice.frame_size;
+		voice.samplerate = VOICE_TEST_RATE;
+		voice.width = sizeof( int16_t );
+		voice.frame_size = VOICE_TEST_FRAME;
+		voice.input_buffer_pos = 0;
+		voice.device_opened = VoiceCapture_Init();
+		if( !voice.device_opened )
+		{
+			voice.samplerate = voice_test_state.rate;
+			voice.width = voice_test_state.width;
+			voice.frame_size = voice_test_state.frame;
+			Con_Printf( S_WARN "Test microphone: no microphone (or macOS hasn't allowed this game to use it: System Settings > Privacy & Security > Microphone)\n" );
+			Cvar_DirectSet( &voice_test, "0" );
+			return;
+		}
+		voice_test_state.own_device = true;
+	}
+	if( !VoiceCapture_Activate( true ))
+	{
+		Voice_TestStop();
+		Cvar_DirectSet( &voice_test, "0" );
+		return;
+	}
+	voice_test_state.on = true;
+}
+
+// what the microphone got since the last frame: louder by the transmit volume (and the boost), played back
+static void Voice_TestFrame( double frametime )
+{
+	int16_t *samples;
+	uint count, peak = 0;
+	float gain = voice_transmit_scale.value * ( voice_boost.value ? 2.0f : 1.0f );
+	float level;
+
+	VoiceCapture_Lock( true );
+	count = voice.input_buffer_pos / sizeof( int16_t );
+	samples = (int16_t *)voice.input_buffer;
+	for( uint i = 0; i < count; i++ )
+	{
+		int v = bound( SHRT_MIN, (int)( samples[i] * gain ), SHRT_MAX );
+		samples[i] = v;
+		peak = Q_max( peak, (uint)abs( v ));
+	}
+	if( count && voice_enable.value )
+		S_RawEntSamples( VOICE_TEST_CHANNEL, count, voice.samplerate, sizeof( int16_t ), VOICE_PCM_CHANNELS,
+			voice.input_buffer, bound( 0, 255 * voice_scale.value, 255 ), ATTN_NONE );
+	voice.input_buffer_pos = 0;
+	VoiceCapture_Lock( false );
+
+	// meter: jumps up, falls back slowly like the Windows one
+	level = count ? peak / (float)SHRT_MAX : 0.0f;
+	if( level >= voice_test_state.level )
+		voice_test_state.level = level;
+	else
+		voice_test_state.level = Q_max( level, voice_test_state.level - (float)frametime * 1.5f );
+	Cvar_DirectSet( &voice_test_level, va( "%.3f", voice_test_state.level ));
+}
+
 /*
 =========================
 Voice_RecordStop
@@ -895,6 +1004,8 @@ stop recording and notify user dlls
 */
 void Voice_Disconnect( void )
 {
+	Voice_TestStop();
+	Cvar_DirectSet( &voice_test, "0" );
 	Voice_RecordStop();
 
 	if( voice.local.talking_ack )
@@ -1027,7 +1138,7 @@ void CL_AddVoiceToDatagram( void )
 	byte buffer[VOICE_MAX_DATA_SIZE];
 	uint size, frames = 0;
 
-	if( cls.state != ca_active || !voice.device_opened || !Voice_IsRecording())
+	if( cls.state != ca_active || !voice.device_opened || !Voice_IsRecording() || voice_test_state.on )
 		return;
 
 	if( voice.goldsrc )
@@ -1071,6 +1182,9 @@ void Voice_RegisterCvars( void )
 {
 	Cvar_RegisterVariable( &voice_enable );
 	Cvar_RegisterVariable( &voice_loopback );
+	Cvar_RegisterVariable( &voice_test );
+	Cvar_RegisterVariable( &voice_test_level );
+	Cvar_RegisterVariable( &voice_boost );
 	Cvar_RegisterVariable( &voice_scale );
 	Cvar_RegisterVariable( &voice_transmit_scale );
 	Cvar_RegisterVariable( &voice_avggain );
@@ -1130,6 +1244,14 @@ void Voice_Idle( double frametime )
 
 	// update local player status first
 	Voice_StatusTimeout( &voice.local, VOICE_LOOPBACK_INDEX, frametime );
+
+	// Options > Voice > Test microphone
+	if( voice_test.value && !voice_test_state.on )
+		Voice_TestStart();
+	else if( !voice_test.value && voice_test_state.on )
+		Voice_TestStop();
+	if( voice_test_state.on )
+		Voice_TestFrame( frametime );
 }
 
 /*
@@ -1149,6 +1271,10 @@ qboolean Voice_Init( const char *pszCodecName, int quality, qboolean preinit )
 
 	if( preinit )
 		return true;
+
+	// a game starts: it opens the microphone in its own format
+	Voice_TestStop();
+	Cvar_DirectSet( &voice_test, "0" );
 
 	if( Voice_IsGoldSrcMode( pszCodecName ))
 	{

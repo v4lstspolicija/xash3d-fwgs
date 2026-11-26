@@ -116,11 +116,8 @@ qboolean CL_CheckFile( sizebuf_t *msg, resource_t *pResource )
 
 	host.downloadcount++;
 
-	if( cl.http_download )
-	{
-		HTTP_AddDownload( filepath, pResource->nDownloadSize, true, pResource );
-	}
-	else
+	// from the web (sv_downloadurl), else from the game server, also when the web one can't take it
+	if( !cl.http_download || !HTTP_AddDownload( filepath, pResource->nDownloadSize, true, pResource ))
 	{
 		MSG_BeginClientCmd( msg, clc_stringcmd );
 		MSG_WriteStringf( msg, "dlfile %s", filepath );

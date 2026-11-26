@@ -422,6 +422,12 @@ convar_t *Cvar_Get( const char *name, const char *value, uint32_t flags, const c
 				Cvar_Changed( var );
 			}
 		}
+		else if( var->desc && !Q_strcmp( var->desc, CVAR_SAVED_DESC ))
+		{
+			// a menu setting kept from config.cfg before the menu registered it (Cmd_ExecuteString):
+			// the saved value stays (window sizes, browser filters...)
+			SetBits( var->flags, flags );
+		}
 		else
 		{
 			SetBits( var->flags, flags );

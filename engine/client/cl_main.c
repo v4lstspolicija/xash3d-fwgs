@@ -16,6 +16,7 @@ GNU General Public License for more details.
 #include <inttypes.h>
 #include "common.h"
 #include "client.h"
+#include "cl_ttf.h"
 #include "net_encode.h"
 #include "cl_tent.h"
 #include "input.h"
@@ -36,6 +37,15 @@ static CVAR_DEFINE_AUTO( cl_resend, "6.0", 0, "time to resend connect" );
 CVAR_DEFINE( cl_allow_download, "cl_allowdownload", "1", FCVAR_ARCHIVE, "allow to downloading resources from the server" );
 static CVAR_DEFINE( cl_allow_upload, "cl_allowupload", "1", FCVAR_ARCHIVE, "allow to uploading resources to the server" );
 CVAR_DEFINE_AUTO( cl_download_ingame, "1", FCVAR_ARCHIVE, "allow to downloading resources while client is active" );
+CVAR_DEFINE_AUTO( cl_downloadurl, "", 0, "the download address (sv_downloadurl) the server sent, shown in the loading window" );
+// Options > Video > High quality picture (where Windows' greyed "Shaders" box was): off by default
+static CVAR_DEFINE_AUTO( r_high_quality, "0", FCVAR_ARCHIVE, "1 = the scene drawn at 1.5x and scaled down (smooth edges, sharper far textures) and 16x anisotropic filtering; needs more GPU" );
+// Options > Aim > Lower input latency (greyed on Windows here): 100 frames a second instead of 72,
+// input is read and sent every frame, so it gets to the game sooner
+// 1 once the 1999 network values (rate 25000, updates 20 / 30 a second) were raised to today's
+static CVAR_DEFINE_AUTO( cl_net_v2, "0", FCVAR_ARCHIVE, "internal: network settings brought up to date" );
+static CVAR_DEFINE_AUTO( cl_low_latency, "1", FCVAR_ARCHIVE, "1 = fps_max 100 (like Steam CS 1.6, input reaches the game sooner), 0 = fps_max 72 (old WON cap)" );
+CVAR_DEFINE_AUTO( mac_fkeys, "1", FCVAR_ARCHIVE, "Mac: while playing, the top row keys are F1-F12 (no fn needed; volume and the rest need fn then)" );
 static CVAR_DEFINE_AUTO( cl_logofile, "lambda", FCVAR_ARCHIVE, "player logo name" );
 static CVAR_DEFINE_AUTO( cl_logocolor, "255 120 24", FCVAR_ARCHIVE, "player logo color" );
 static CVAR_DEFINE_AUTO( cl_logoext, "bmp", FCVAR_ARCHIVE, "temporary cvar to tell engine which logo must be packed" );
@@ -67,9 +77,9 @@ CVAR_DEFINE_AUTO( hud_fontrender, "0", FCVAR_ARCHIVE, "hud font render mode (0: 
 CVAR_DEFINE_AUTO( hud_scale, "0", FCVAR_ARCHIVE|FCVAR_LATCH, "scale hud at current resolution" );
 CVAR_DEFINE_AUTO( hud_scale_minimal_width, "640", FCVAR_ARCHIVE|FCVAR_LATCH, "if hud_scale results in a HUD virtual screen smaller than this value, it won't be applied" );
 CVAR_DEFINE_AUTO( cl_solid_players, "1", 0, "Make all players not solid (can't traceline them)" );
-CVAR_DEFINE_AUTO( cl_updaterate, "20", FCVAR_USERINFO|FCVAR_ARCHIVE, "refresh rate of server messages" );
+CVAR_DEFINE_AUTO( cl_updaterate, "100", FCVAR_USERINFO|FCVAR_ARCHIVE, "refresh rate of server messages" );
 CVAR_DEFINE_AUTO( cl_showevents, "0", FCVAR_ARCHIVE, "show events playback" );
-CVAR_DEFINE_AUTO( cl_cmdrate, "30", FCVAR_ARCHIVE, "Max number of command packets sent to server per second" );
+CVAR_DEFINE_AUTO( cl_cmdrate, "100", FCVAR_ARCHIVE, "Max number of command packets sent to server per second" );
 CVAR_DEFINE( cl_interp, "ex_interp", "0.1", FCVAR_ARCHIVE | FCVAR_FILTERABLE, "Interpolate object positions starting this many seconds in past" );
 CVAR_DEFINE_AUTO( cl_nointerp, "0", 0, "disable interpolation of entities and players" );
 static CVAR_DEFINE_AUTO( cl_dlmax, "0", FCVAR_USERINFO|FCVAR_ARCHIVE, "max allowed outcoming fragment size" );
@@ -95,10 +105,11 @@ static CVAR_DEFINE_AUTO( name, username, FCVAR_USERINFO|FCVAR_ARCHIVE|FCVAR_PRIN
 static CVAR_DEFINE_AUTO( model, "", FCVAR_USERINFO|FCVAR_ARCHIVE|FCVAR_FILTERABLE, "player model ('player' is a singleplayer model)" );
 static CVAR_DEFINE_AUTO( topcolor, "0", FCVAR_USERINFO|FCVAR_ARCHIVE|FCVAR_FILTERABLE, "player top color" );
 static CVAR_DEFINE_AUTO( bottomcolor, "0", FCVAR_USERINFO|FCVAR_ARCHIVE|FCVAR_FILTERABLE, "player bottom color" );
-CVAR_DEFINE_AUTO( rate, "25000", FCVAR_USERINFO|FCVAR_ARCHIVE|FCVAR_FILTERABLE, "player network rate" );
+CVAR_DEFINE_AUTO( rate, "100000", FCVAR_USERINFO|FCVAR_ARCHIVE|FCVAR_FILTERABLE, "player network rate" );
 
 CVAR_DEFINE_AUTO( cl_ticket_generator, "revemu2013", FCVAR_ARCHIVE|FCVAR_PRIVILEGED, "you wouldn't steal a car" );
-static CVAR_DEFINE_AUTO( cl_advertise_engine_in_name, "1", FCVAR_ARCHIVE|FCVAR_PRIVILEGED, "add [Xash3D] to the nickname when connecting to GoldSrc servers" );
+// cvar "cl_name_engine_tag" (was cl_advertise_engine_in_name, on): off, the name is the player's own
+static CVAR_DEFINE( cl_advertise_engine_in_name, "cl_name_engine_tag", "0", FCVAR_ARCHIVE|FCVAR_PRIVILEGED, "add [Xash3D] to the nickname when connecting to GoldSrc servers" );
 static CVAR_DEFINE_AUTO( cl_log_outofband, "0", FCVAR_ARCHIVE, "log out of band messages, can be useful for server admins and for engine debugging" );
 static CVAR_DEFINE_AUTO( cl_autorecord, "0", 0, "automatically start recording a demo after joining the server" );
 
@@ -1296,6 +1307,7 @@ static void CL_SendConnectPacket( connprotocol_t proto, int challenge )
 			if( SteamBroker_InitiateGameConnection( adr, challenge ))
 			{
 				// we are waiting for the broker response...
+				CL_SetConnectStage( "Logging in with your Steam account" );
 				cls.broker_wait = true;
 				cls.timestart = Platform_DoubleTime();
 				return;
@@ -1488,6 +1500,9 @@ static void CL_CheckForResend( void )
 	else if( !cls.broker_wait )
 	{
 		Con_Printf( "Connecting to %s... (retry #%i)\n", cls.servername, cls.connect_retry );
+		if( cls.connect_retry > 1 )
+			CL_SetConnectStage( "Contacting the server: no answer yet, asking again (try %i)", cls.connect_retry );
+		else CL_SetConnectStage( "Contacting the server" );
 		CL_SendGetChallenge( adr );
 	}
 }
@@ -1632,7 +1647,7 @@ static void CL_Connect_f( void )
 	CL_Disconnect();
 
 	// TESTTEST: a see console during connection
-	if( !CL_BeginMenuProgress( server ))
+	if( !CL_BeginMenuProgress( server ) && !con_window_enabled( ))
 	{
 		UI_SetActiveMenu( false );
 		Key_SetKeyDest( key_console );
@@ -1903,6 +1918,7 @@ void CL_Disconnect( void )
 
 	cls.state = ca_disconnected;
 	memset( &cls.serveradr, 0, sizeof( cls.serveradr ));
+	Cvar_DirectSet( &cl_downloadurl, "" );
 
 	// the menu's loading dialog: back to where the connection was started from
 	if( s_menu_progress || !cls.demoplayback )
@@ -1915,8 +1931,15 @@ void CL_Disconnect( void )
 	cls.signon = 0;
 	cls.net_protocol = PROTO_CURRENT;
 
-	// back to menu in non-developer mode
-	if( host_developer.value || cls.key_dest == key_menu )
+	// the download line in the corner and the bar: nothing is downloading any more
+	// (Cancel during a download left "Downloading ... 45%" on screen)
+	Cvar_SetValue( "scr_download", -1.0f );
+	host.downloadfile[0] = 0;
+	host.downloadcount = 0;
+
+	// back to the menu, also with developer on (it dropped to the old full-screen console;
+	// the Console window is in the menu: con_window)
+	if( cls.key_dest == key_menu || ( host_developer.value && !con_window_enabled( )))
 		return;
 
 	UI_SetActiveMenu( true );
@@ -2089,7 +2112,7 @@ static void CL_Retry_f( void )
 	Con_Printf( "Commencing connection retry to %s\n", cls.servername );
 	CL_Disconnect();
 
-	if( !CL_BeginMenuProgress( cls.servername ))
+	if( !CL_BeginMenuProgress( cls.servername ) && !con_window_enabled( ))
 	{
 		UI_SetActiveMenu( false );
 		Key_SetKeyDest( key_console );
@@ -2827,6 +2850,13 @@ static void CL_Challenge( const char *c, netadr_t from, sizebuf_t *msg )
 			cls.server_steamid = strtoull( Cmd_Argv( 3 ), NULL, 10 );
 			cls.vac2_secure = Q_atoi( Cmd_Argv( 4 ));
 		}
+		else cls.vac2_secure = false; // not the last server's
+		// the menu's loading window says "This server is VAC secured." (any join, like Windows)
+		{
+			static convar_t *joinVac;
+			if( !joinVac ) joinVac = Cvar_Get( "cl_join_vac", "0", 0, "the server being joined is VAC secured (from its challenge)" );
+			Cvar_DirectSet( joinVac, cls.steam_auth && cls.vac2_secure ? "1" : "0" );
+		}
 	}
 
 	cls.bandwidth_test.challenge = Q_atoi( Cmd_Argv( 1 ));
@@ -2884,6 +2914,33 @@ static void CL_ErrorMsg( const char *c, const char *args, netadr_t from, sizebuf
 	// always followed by disconnect message
 }
 
+// a server that turns non-Steam players away ("STEAM validation rejected", "Steam only..."):
+// steam_only_servers.txt, the server browser's Steam-only mark
+void CL_NoteSteamReject( const char *reason )
+{
+	if( !reason || !Q_stristr( reason, "steam" ))
+		return;
+	if( !Q_stristr( reason, "valid" ) && !Q_stristr( reason, "reject" ) && !Q_stristr( reason, "only" ) &&
+		!Q_stristr( reason, "auth" ) && !Q_stristr( reason, "ticket" ) && !Q_stristr( reason, "non-steam" ))
+		return;
+	if( !Q_stricmp( cl_ticket_generator.string, "steam" ))
+		return; // with Steam login this is a different problem (Steam not running), not a Steam-only server
+	const char *adr = NET_AdrToString( cls.netchan.remote_address );
+	if( !cls.netchan.remote_address.port )
+	{
+		netadr_t a;
+		if( !NET_StringToAdr( cls.servername, &a )) return;
+		adr = NET_AdrToString( a );
+	}
+	char *list = (char *)FS_LoadFile( "steam_only_servers.txt", NULL, true );
+	qboolean have = list && Q_strstr( list, adr );
+	if( list ) Mem_Free( list );
+	if( have ) return;
+	file_t *f = FS_Open( "steam_only_servers.txt", "a", true );
+	if( f ) { FS_Printf( f, "%s\n", adr ); FS_Close( f ); }
+	Con_Printf( "%s only lets in players logged in with Steam: marked Steam-only in the server list\n", adr );
+}
+
 static void CL_Reject( const char *c, const char *args, netadr_t from )
 {
 	// this message only used during connection
@@ -2894,6 +2951,7 @@ static void CL_Reject( const char *c, const char *args, netadr_t from )
 	if( !CL_IsFromConnectingServer( from ))
 		return;
 
+	CL_NoteSteamReject( args );
 	CL_ErrorMsg( c, args, from, NULL );
 
 	// a disconnect message from the server, which will happen if the server
@@ -3782,8 +3840,83 @@ static void CL_ListMessages_f( void )
 CL_InitLocal
 =================
 */
+// what joining a server is doing right now, for the loading window (menu reads these cvars)
+static CVAR_DEFINE_AUTO( cl_connect_stage, "", FCVAR_PRIVILEGED, "what joining a server is doing now (loading window)" );
+static CVAR_DEFINE_AUTO( cl_joined_server, "", FCVAR_PRIVILEGED, "\"address unixtime\" of the last server joined (the menu's History tab)" );
+static CVAR_DEFINE_AUTO( cl_dl_missing, "0", FCVAR_PRIVILEGED, "files the server's web download address doesn't have (this join)" );
+
+char cl_remote_host[128]; // the server's name ("Remote host"), for notes
+
+/*
+A server tried to send us to another server (a blocked "connect" / "redirect" from the server):
+scummy lobbies do this to push players to their real servers. The server goes into
+blocked_servers.txt, hidden from the browser from now on (the Blacklist tab undoes it).
+*/
+void CL_ServerTriedCommand( const char *name, const char *args )
+{
+	qboolean keys = !Q_stricmp( name, "bind" ) || !Q_stricmp( name, "unbind" ) || !Q_stricmp( name, "unbindall" );
+	if( Q_stricmp( name, "connect" ) && Q_stricmp( name, "redirect" ) && !keys )
+		return;
+	if( cls.state < ca_connected || cls.demoplayback || Host_IsLocalClient( ) || !cls.servername[0] )
+		return;
+
+	// "connect <this same server>" is a plain reconnect
+	if( !keys && args && Q_strstr( args, cls.servername ))
+		return;
+
+	char line[512];
+	fs_offset_t len = 0;
+	byte *old = FS_LoadFile( "blocked_servers.txt", &len, true );
+	if( old )
+	{
+		char *copy = Mem_Calloc( host.mempool, len + 1 );
+		memcpy( copy, old, len );
+		Mem_Free( old );
+		qboolean have = Q_strstr( copy, cls.servername ) != NULL;
+		Mem_Free( copy );
+		if( have ) return;
+	}
+
+	char host_name[96], target[96];
+	Q_strncpy( host_name, cl_remote_host[0] ? cl_remote_host : cls.servername, sizeof( host_name ));
+	Q_strncpy( target, args ? args : "", sizeof( target ));
+	for( char *c = host_name; *c; c++ ) if( *c == '\n' || *c == '\r' ) *c = ' ';
+	for( char *c = target; *c; c++ ) if( *c == '\n' || *c == '\r' || *c == '"' ) *c = ' ';
+	time_t tt = time( NULL );
+	struct tm *t = localtime( &tt );
+	char why[160];
+	if( keys ) Q_snprintf( why, sizeof( why ), "tried to change your keys (%s %s)", name, target );
+	else Q_snprintf( why, sizeof( why ), "tried to send you to %s", target[0] ? target : "another server" );
+	Q_snprintf( line, sizeof( line ), "%s\n// %s - %s (added automatically %02d.%02d.%04d)\n%s\n",
+		old ? "" : "// Servers hidden from the server browser everywhere except your Favorites.\n",
+		host_name, why, t->tm_mday, t->tm_mon + 1, t->tm_year + 1900, cls.servername );
+
+	file_t *f = FS_Open( "blocked_servers.txt", "a", true );
+	if( f ) { FS_Print( f, line ); FS_Close( f ); }
+	Con_Printf( "This server %s (blocked): it is hidden from the server browser from now on (Blacklist tab to undo)\n", why );
+}
+
+void CL_SetConnectStage( const char *fmt, ... )
+{
+	char buf[256];
+	va_list args;
+	va_start( args, fmt );
+	Q_vsnprintf( buf, sizeof( buf ), fmt, args );
+	va_end( args );
+	if( Q_strcmp( buf, cl_connect_stage.string ))
+		Cvar_DirectSet( &cl_connect_stage, buf );
+}
+
+void CL_CountMissingDownload( void )
+{
+	Cvar_DirectSetValue( &cl_dl_missing, cl_dl_missing.value + 1 );
+}
+
 static void CL_InitLocal( void )
 {
+	Cvar_RegisterVariable( &cl_connect_stage );
+	Cvar_RegisterVariable( &cl_joined_server );
+	Cvar_RegisterVariable( &cl_dl_missing );
 	cls.state = ca_disconnected;
 	cls.signon = 0;
 	memset( &cls.serveradr, 0, sizeof( cls.serveradr ) );
@@ -3803,6 +3936,15 @@ static void CL_InitLocal( void )
 	Cvar_RegisterVariable( &cl_allow_upload );
 	Cvar_RegisterVariable( &cl_allow_download );
 	Cvar_RegisterVariable( &cl_download_ingame );
+	Cvar_RegisterVariable( &cl_downloadurl );
+	Cvar_RegisterVariable( &mac_fkeys );
+	Cvar_RegisterVariable( &r_high_quality );
+	Cvar_RegisterVariable( &cl_low_latency );
+	Cvar_RegisterVariable( &cl_net_v2 );
+	{
+		extern convar_t hud_sprite_upscale; // cl_sprite.c
+		Cvar_RegisterVariable( &hud_sprite_upscale );
+	}
 	Cvar_RegisterVariable( &cl_logofile );
 	Cvar_RegisterVariable( &cl_logocolor );
 	Cvar_RegisterVariable( &cl_logoext );
@@ -3833,7 +3975,8 @@ static void CL_InitLocal( void )
 
 	// userinfo
 	Cvar_RegisterVariable( &cl_nopred );
-	Q_strncpy( username, Sys_GetCurrentUser(), sizeof( username ));	// initialize before registering variable
+	// a new player's name (not the Mac's login name: it would show on every server)
+	Q_strncpy( username, "macOS player", sizeof( username ));	// initialize before registering variable
 	Cvar_RegisterVariable( &name );
 	Cvar_Get( "ui_username", username, FCVAR_READ_ONLY|FCVAR_PRIVILEGED, "default user name" );
 	Cvar_RegisterVariable( &model );
@@ -3867,6 +4010,7 @@ static void CL_InitLocal( void )
 	Cvar_RegisterVariable( &hud_fontrender );
 	Cvar_RegisterVariable( &hud_scale );
 	Cvar_RegisterVariable( &hud_scale_minimal_width );
+	TTF_Init();
 	Cvar_RegisterVariable( &cl_showevents );
 	Cvar_Get( "lastdemo", "", FCVAR_ARCHIVE, "last played demo" );
 	Cvar_RegisterVariable( &ui_renderworld );
@@ -4017,8 +4161,111 @@ Host_ClientFrame
 
 ==================
 */
+// r_high_quality sets the renderer's own settings when it changes (also on start, from the config)
+static void CL_CheckHighQuality( void )
+{
+	// once, after the config was read: the old defaults up to what Steam players use. rate 25000
+	// let the server send 25 KB a second: downloads and joining (the server info) crawled.
+	// Values changed by hand stay; after this, whatever is set stays too.
+	if( !cl_net_v2.value && host.framecount > 1 )
+	{
+		if( rate.value <= 25000 ) Cvar_Set( "rate", "100000" );
+		if( cl_updaterate.value <= 20 ) Cvar_Set( "cl_updaterate", "100" );
+		if( cl_cmdrate.value <= 30 ) Cvar_Set( "cl_cmdrate", "100" );
+		if( cl_dlmax.value > 1024 || cl_dlmax.value < 512 ) Cvar_Set( "cl_dlmax", "1024" ); // GoldSrc servers' most
+		Cvar_Set( "cl_net_v2", "1" );
+	}
+
+	static int applied = -1;
+	int on = r_high_quality.value != 0.0f;
+
+	if( on != applied )
+	{
+		if( applied != -1 || on ) // off at start: the player's own r_scene_scale / gl_anisotropy stay
+		{
+			Cvar_Set( "r_scene_scale", on ? "1.5" : "1.0" );
+			Cvar_Set( "gl_anisotropy", on ? "16" : "8" );
+		}
+		applied = on;
+	}
+
+	// the same for Lower input latency
+	static int latency = -1;
+	int fast = cl_low_latency.value != 0.0f;
+	if( fast != latency )
+	{
+		// only when switched in Options: a fps_max typed in the console (99.5...) stays
+		if( latency != -1 )
+			Cvar_Set( "fps_max", fast ? "100" : "72" );
+		latency = fast;
+	}
+}
+
+// how long joining a server took, by stage, to joins.log in the game folder (and the console):
+// "the server didn't answer" / "server info" / "downloads" / "loading" tell what to fix
+static void CL_JoinTimer( void )
+{
+	static int last = ca_disconnected;
+	static double start, connected, dl_time, dl_last;
+	static int dl_max;
+	static qboolean http;
+	double now = Platform_DoubleTime();
+
+	if( cls.state == ca_connected || cls.state == ca_validate )
+	{
+		if( host.downloadcount > 0 )
+		{
+			if( dl_last > 0 ) dl_time += now - dl_last;
+			dl_last = now;
+			dl_max = Q_max( dl_max, host.downloadcount );
+			if( cl.http_download ) http = true;
+		}
+		else dl_last = 0;
+	}
+
+	if( cls.state == last )
+		return;
+
+	if( cls.state == ca_disconnected || cls.state == ca_active )
+		CL_SetConnectStage( "" );
+
+	// every join, however it was started (server browser, console, a friend's invite): History
+	if( cls.state == ca_active && last != ca_active && !cls.demoplayback && !Host_IsLocalClient( ))
+	{
+		char joined[128];
+		Q_snprintf( joined, sizeof( joined ), "%s %lld", NET_AdrToString( cls.netchan.remote_address ), (long long)time( NULL ));
+		Cvar_DirectSet( &cl_joined_server, joined );
+	}
+
+	if( cls.state == ca_connecting && last == ca_disconnected )
+	{
+		Cvar_DirectSet( &cl_dl_missing, "0" );
+		start = now; connected = 0; dl_time = 0; dl_last = 0; dl_max = 0; http = false;
+	}
+	else if( cls.state == ca_connected && !connected && start > 0 )
+		connected = now;
+	else if(( cls.state == ca_active || cls.state == ca_disconnected ) && start > 0 && !cls.demoplayback && !Host_IsLocalClient( ))
+	{
+		char line[512];
+		struct tm *t; time_t tt = time( NULL ); t = localtime( &tt );
+		double answer = ( connected ? connected : now ) - start;
+		double rest = connected ? now - connected : 0;
+		Q_snprintf( line, sizeof( line ), "%02d:%02d:%02d %s %s in %.1f s: server answer %.1f s, server info + loading %.1f s (downloads %.1f s, %d files, %s; rate %s)\n",
+			t->tm_hour, t->tm_min, t->tm_sec, cls.servername, cls.state == ca_active ? "joined" : "gave up / disconnected",
+			now - start, answer, Q_max( 0.0, rest - dl_time ), dl_time, dl_max, http ? "web (sv_downloadurl)" : "from the game server", rate.string );
+		Con_Printf( "%s", line );
+		file_t *f = FS_Open( "joins.log", "a", true );
+		if( f ) { FS_Print( f, line ); FS_Close( f ); }
+		start = 0;
+	}
+	last = cls.state;
+}
+
 void Host_ClientFrame( void )
 {
+	CL_CheckHighQuality();
+	CL_JoinTimer();
+
 	// if client is not active, do nothing
 	if( !cls.initialized ) return;
 	if( cls.key_dest == key_game && cls.state == ca_active && !Con_Visible() )
@@ -4028,13 +4275,17 @@ void Host_ClientFrame( void )
 	// the incoming messages have been read
 	if( !SV_Active( )) CL_SendCommand ();
 
+	Hitch_Phase( HITCH_CLIENTDLL );
 	clgame.dllFuncs.pfnFrame( host.frametime );
+	Hitch_Phase( HITCH_OTHER );
 
 	// remember last received framenum
 	CL_SetLastUpdate ();
 
 	// read updates from server
+	Hitch_Phase( HITCH_PACKETS );
 	CL_ReadPackets ();
+	Hitch_Phase( HITCH_OTHER );
 
 	// do prediction again in case we got
 	// a new portion updates from server
@@ -4044,7 +4295,9 @@ void Host_ClientFrame( void )
 	Voice_Idle( host.frametime );
 
 	// emit visible entities
+	Hitch_Phase( HITCH_ENTITIES );
 	CL_EmitEntities ();
+	Hitch_Phase( HITCH_OTHER );
 
 	// in case we lost connection
 	CL_CheckForResend ();
@@ -4065,10 +4318,13 @@ void Host_ClientFrame( void )
 	VID_CheckChanges();
 
 	// update the screen
+	Hitch_Phase( HITCH_RENDER );
 	SCR_UpdateScreen ();
 
 	// update audio
+	Hitch_Phase( HITCH_SOUND );
 	SND_UpdateSound ();
+	Hitch_Phase( HITCH_OTHER );
 
 	// play avi-files
 	SCR_RunCinematic ();

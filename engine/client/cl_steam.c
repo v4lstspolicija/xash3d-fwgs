@@ -498,8 +498,7 @@ void SteamBroker_Frame( void )
 		NET_NetadrSetType( &broker.adr, NA_UNDEFINED );
 	}
 
-	if( Q_stricmp( cl_ticket_generator.string, "steam" ) != 0 )
-		return;
+	// the helper also fetches scoreboard avatars without Steam login, so it is always used
 
 	// update state machine
 	switch( broker.state )
@@ -519,8 +518,31 @@ void SteamBroker_Frame( void )
 	}
 }
 
+// steam_avatar <steamid64>: the broker saves that player's Steam avatar as avatars/<id>.tga (scoreboard)
+static void SteamBroker_Avatar_f( void )
+{
+	char buf[64];
+	if( Cmd_Argc( ) != 2 || broker.state != SBRK_STATE_CONNECTED )
+		return;
+	int len = Q_snprintf( buf, sizeof( buf ), "sb_avatar %s", Cmd_Argv( 1 ));
+	if( len > 0 ) SteamBroker_SendFrame( buf, len );
+}
+
+// steam_friends: the broker writes friends_servers.txt (the server browser's Friends tab)
+static void SteamBroker_Friends_f( void )
+{
+	if( broker.state != SBRK_STATE_CONNECTED )
+	{
+		Con_Printf( "steam_friends: the Steam helper isn't running\n" );
+		return;
+	}
+	SteamBroker_SendFrame( "sb_friends", sizeof( "sb_friends" ) - 1 );
+}
+
 void SteamBroker_Init( void )
 {
+	Cmd_AddCommand( "steam_friends", SteamBroker_Friends_f, "Steam: list the servers your Steam friends play on (friends_servers.txt)" );
+	Cmd_AddCommand( "steam_avatar", SteamBroker_Avatar_f, "Steam login: fetch a player's Steam avatar for the scoreboard" );
 	broker.state = SBRK_STATE_IDLE;
 	broker.socket = INVALID_SOCKET;
 	broker.rx_buffer_pos = 0;

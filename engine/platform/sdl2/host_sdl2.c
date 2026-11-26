@@ -42,6 +42,22 @@ static void SDLash_KeyEvent( SDL_KeyboardEvent key )
 	}
 #endif
 
+#if XASH_APPLE && !XASH_IOS
+	// Cmd + a key is the Mac's (Cmd+Q asks to quit, Cmd+H hides...): while playing it isn't the
+	// game's too (Cmd+Q also switched to the knife, Q is lastinv). Key ups still go: nothing stays held
+	// SDL's Cmd state goes stale after Cmd+Tab (Cmd let go in the other app, SDL never saw it):
+	// every key was then dropped as a Mac shortcut and only the console worked. Ask the Mac.
+	if( FBitSet( SDL_GetModState(), KMOD_GUI ))
+	{
+		int Mac_CmdHeld( void );
+		if( !Mac_CmdHeld( ))
+			SDL_SetModState( SDL_GetModState() & ~KMOD_GUI );
+	}
+	if( down && cls.key_dest == key_game && FBitSet( SDL_GetModState(), KMOD_GUI )
+		&& keynum != SDL_SCANCODE_LGUI && keynum != SDL_SCANCODE_RGUI )
+		return;
+#endif
+
 	if( host.textmode && down )
 	{
 		// this is how engine understands ctrl+c, ctrl+v and other hotkeys
@@ -302,8 +318,42 @@ static void SDLash_EventHandler( SDL_Event *event )
 		CL_RequestQuit( "caught SDL_QUIT" );
 		break;
 	case SDL_MOUSEWHEEL:
-		IN_MWheelEvent( event->wheel.y );
+	{
+		// a trackpad sends many small scrolls (and momentum after the fingers lift): SDL rounds each
+		// one up to a whole wheel step, so lists flew past. Add up the fine movement and step once per
+		// whole notch; a real mouse wheel gives whole numbers and works as before
+		static float acc;
+		float y = event->wheel.preciseY;
+#if XASH_APPLE
+		int Mac_ScrollIsPrecise( void );
+		// a trackpad: SDL gives a tenth of its points, so 1.0 was 10 points of finger and a whole wheel
+		// notch (3 rows): a small swipe flew through the list. A notch per 5 (50 points, about 3 rows)
+		const int trackpad = Mac_ScrollIsPrecise( );
+#else
+		const int trackpad = 0;
+#endif
+		if( trackpad )
+		{
+			if(( acc > 0 && y < 0 ) || ( acc < 0 && y > 0 ))
+				acc = 0;
+			acc += y / 5.0f;
+			while( acc >= 1.0f ) { IN_MWheelEvent( 1 ); acc -= 1.0f; }
+			while( acc <= -1.0f ) { IN_MWheelEvent( -1 ); acc += 1.0f; }
+			break;
+		}
+		if( y == (float)(int)y )
+		{
+			acc = 0;
+			IN_MWheelEvent( (int)y );
+			break;
+		}
+		if(( acc > 0 && y < 0 ) || ( acc < 0 && y > 0 ))
+			acc = 0; // turned back
+		acc += y;
+		while( acc >= 1.0f ) { IN_MWheelEvent( 1 ); acc -= 1.0f; }
+		while( acc <= -1.0f ) { IN_MWheelEvent( -1 ); acc += 1.0f; }
 		break;
+	}
 
 	/* Touch events */
 	case SDL_FINGERDOWN:
@@ -443,6 +493,15 @@ void Platform_RunEvents( void )
 
 	while( host.status != HOST_CRASHED && !host.shutdown_issued && SDL_PollEvent( &event ) )
 		SDLash_EventHandler( &event );
+
+#if XASH_APPLE && !XASH_IOS && !XASH_DEDICATED
+	// fn as a key of its own, no Mac shortcuts while playing (platform/apple/mac_keys.m)
+	{
+		extern convar_t mac_fkeys; // cl_main.c
+		void Mac_KeysFrame( int gameHasKeys, int fkeys );
+		Mac_KeysFrame( cls.key_dest == key_game && cls.state == ca_active && host.status == HOST_FRAME, mac_fkeys.value != 0.0f );
+	}
+#endif
 
 #if XASH_PSVITA
 	PSVita_InputUpdate();

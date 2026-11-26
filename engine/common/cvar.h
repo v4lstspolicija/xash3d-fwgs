@@ -35,6 +35,7 @@ typedef void (*setpair_t)( const char *key, const void *value, const void *buffe
 cvar_t *Cvar_GetList( void );
 convar_t *Cvar_FindVar( const char *var_name );
 void Cvar_RegisterVariable( convar_t *var );
+#define CVAR_SAVED_DESC "saved menu setting (from config.cfg)"
 convar_t *Cvar_Get( const char *var_name, const char *value, uint32_t flags, const char *description );
 convar_t *Cvar_Getf( const char *var_name, uint32_t flags, const char *description, const char *format, ... ) FORMAT_CHECK( 4 );
 void Cvar_LookupVars( int checkbit, void *buffer, void *ptr, setpair_t callback );

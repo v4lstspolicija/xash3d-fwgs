@@ -175,4 +175,9 @@ byte LightToTexGamma( byte b )
 	return b;
 }
 
+qboolean con_window_enabled( void )
+{
+	return false;
+}
+
 #endif // XASH_DEDICATED

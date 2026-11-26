@@ -1179,6 +1179,10 @@ void R_EndFrame( void )
 
 	// flush any remaining 2D bits
 	R_Set2DMode( false );
+	// the window's own framebuffer bound for the swap: R_Set2DMode just bound the scene target,
+	// and the Mac's OpenGL then showed a black window (High quality, r_scene_scale)
+	if( GL_RenderTargetsActive( ))
+		pglBindFramebuffer( GL_FRAMEBUFFER, 0 );
 #if XASH_PS4
 	GNM_ShimEndFrame();
 #endif

@@ -15,6 +15,7 @@ GNU General Public License for more details.
 
 #include "common.h"
 #include "client.h"
+#include "cl_ttf.h"
 #include "vgui_draw.h"
 #include "qfont.h"
 #include "input.h"
@@ -59,7 +60,7 @@ void SCR_DrawFPS( int height )
 	char		fpsstring[64];
 	int		offset;
 
-	if( cls.state != ca_active || !cl_showfps.value || cl.background )
+	if( !cl_showfps.value ) // also in the menu and while joining (it was only shown in a game)
 		return;
 
 	switch( cls.scrshot_action )
@@ -104,8 +105,25 @@ void SCR_DrawFPS( int height )
 		MakeRGBA( color, 255, 255, 255, 255 );
 	}
 
-	Con_DrawStringLen( fpsstring, &offset, NULL );
-	Con_DrawString( refState.width - offset - 4, height, fpsstring, color );
+	// in the HUD's TrueType font (the console font was Retina pixel size: tiny)
+	if( TTF_Active( ) && clgame.scrInfo.iWidth > 0 && clgame.scrInfo.iHeight > 0 )
+	{
+		float ys = refState.height / (float)clgame.scrInfo.iHeight;
+		TTF_DrawStringLen( fpsstring, &offset, NULL, FONT_DRAW_UTF8 | FONT_DRAW_HUD );
+		// away from the corner: on a MacBook in full screen the top edge and the round corners hide it
+		TTF_DrawString( clgame.scrInfo.iWidth - offset - 16, height / ys + 14, fpsstring, color, FONT_DRAW_UTF8 | FONT_DRAW_HUD );
+		return;
+	}
+
+	// the console font, made readable on a Retina screen (it was a few pixels tall)
+	{
+		cl_font_t *Con_GetScaledFont( int num, float s );
+		int sc = Q_max( 1, (int)( refState.height / 700 ));
+		cl_font_t *font = sc > 1 ? Con_GetScaledFont( 0, sc ) : Con_GetFont( 0 );
+		int len = 0;
+		CL_DrawStringLen( font, fpsstring, &len, NULL, 0 );
+		CL_DrawString( refState.width - len - 16 * sc, height + 14 * sc, fpsstring, color, font, 0 );
+	}
 }
 
 /*
@@ -878,6 +896,7 @@ void SCR_VidInit( void )
 	memset( &clgame.ds, 0, sizeof( clgame.ds )); // reset a draw state
 	memset( &gameui.ds, 0, sizeof( gameui.ds )); // reset a draw state
 	memset( &clgame.centerPrint, 0, sizeof( clgame.centerPrint ));
+	TTF_VidInit(); // the HUD text pages are uploaded again
 
 	// update screen sizes for menu
 	if( gameui.globals )

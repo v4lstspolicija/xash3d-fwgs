@@ -1836,6 +1836,13 @@ CL_ParseTempEntity
 handle temp-entity messages
 ==============
 */
+// the content lock (Options > Lock): violence_hblood / violence_ablood 0 hide blood on this computer,
+// like the GoldSrc client (the cvars were only read by a local server)
+static qboolean CL_BloodHidden( qboolean alien )
+{
+	return Cvar_VariableValue( alien ? "violence_ablood" : "violence_hblood" ) == 0.0f;
+}
+
 void CL_ParseTempEntity( sizebuf_t *msg, connprotocol_t proto )
 {
 	sizebuf_t		buf, *pbuf;
@@ -2146,6 +2153,7 @@ void CL_ParseTempEntity( sizebuf_t *msg, connprotocol_t proto )
 		pos2[2] = MSG_ReadCoord( pbuf );
 		color = MSG_ReadByte( pbuf );
 		count = MSG_ReadByte( pbuf );
+		if( CL_BloodHidden( false )) break;
 		if( type == TE_BLOOD ) R_Blood( pos, pos2, color, count );
 		else R_BloodStream( pos, pos2, color, count );
 		break;
@@ -2278,7 +2286,8 @@ void CL_ParseTempEntity( sizebuf_t *msg, connprotocol_t proto )
 		decalIndex = MSG_ReadShort( pbuf );	// sprite #2
 		color = MSG_ReadByte( pbuf );
 		scale = (float)MSG_ReadByte( pbuf );
-		R_BloodSprite( pos, color, modelIndex, decalIndex, scale );
+		if( !CL_BloodHidden( false ))
+			R_BloodSprite( pos, color, modelIndex, decalIndex, scale );
 		break;
 	case TE_PROJECTILE:
 		pos[0] = MSG_ReadCoord( pbuf );
@@ -2874,6 +2883,8 @@ custom temporary decal
 */
 void GAME_EXPORT CL_FireCustomDecal( int textureIndex, int entityIndex, int modelIndex, float *pos, int flags, float scale )
 {
+	if( textureIndex <= 0 )
+		return; // a hidden decal (content lock), not an error
 	ref.dllFuncs.R_DecalShoot( textureIndex, entityIndex, modelIndex, pos, flags, scale );
 }
 
@@ -2969,6 +2980,15 @@ get texture index from decal global index
 int GAME_EXPORT CL_DecalIndex( int id )
 {
 	id = bound( 0, id, MAX_DECALS - 1 );
+
+	// blood splats on walls: none with the content lock on ({blood1, {bigblood1; {yblood1 is alien)
+	{
+		const char *d = host.draw_decals[id];
+		if( d[0] == '{' && ( !Q_strnicmp( d + 1, "blood", 5 ) || !Q_strnicmp( d + 1, "bigblood", 8 )) && CL_BloodHidden( false ))
+			return 0;
+		if( d[0] == '{' && ( !Q_strnicmp( d + 1, "yblood", 6 ) || !Q_strnicmp( d + 1, "bigyblood", 9 )) && CL_BloodHidden( true ))
+			return 0;
+	}
 
 	if( cl.decal_index[id] == 0 )
 	{

@@ -15,6 +15,8 @@ GNU General Public License for more details.
 
 #include "gl_local.h"
 
+static qboolean s_sceneResolved; // this frame's scene is on the screen already
+
 #if !XASH_GLES || !XASH_GL_STATIC
 static void GL_FreeRenderTarget( gl_rendertarget_t *target )
 {
@@ -167,9 +169,17 @@ size of the 3D scene surface in the same orientation as gpGlobals,
 window size when render targets are inactive
 ================
 */
+// a scene drawn after the frame's scene was already copied to the screen (the model in class
+// select / player setup, over the menu): straight onto the screen. Through the scene target its
+// copy covered the whole screen, the menu drawn before it too (class select lost its window)
+static qboolean GL_SceneIsSubView( void )
+{
+	return s_sceneResolved;
+}
+
 void GL_GetSceneTargetSize( int *width, int *height )
 {
-	if( !GL_RenderTargetsActive( ))
+	if( !GL_RenderTargetsActive( ) || GL_SceneIsSubView( ))
 	{
 		*width = gpGlobals->width;
 		*height = gpGlobals->height;
@@ -227,6 +237,7 @@ void GL_CheckRenderTargets( void )
 	{
 		pglBindFramebuffer( GL_FRAMEBUFFER, tr.targets.screen.fbo );
 		glState.sceneTargetDrawn = false;
+		s_sceneResolved = false;
 		return;
 	}
 
@@ -258,6 +269,7 @@ void GL_CheckRenderTargets( void )
 	gEngfuncs.Con_Reportf( "%s: scene %dx%d (%dx MSAA), screen %dx%d\n", __func__, scene_width, scene_height, samples, width, height );
 
 	pglBindFramebuffer( GL_FRAMEBUFFER, tr.targets.screen.fbo );
+	s_sceneResolved = false;
 }
 
 static void GL_DrawTargetQuad( const gl_rendertarget_t *rt, int x, int y, int width, int height, GLint filter )
@@ -325,6 +337,12 @@ void GL_BindSceneTarget( void )
 	if( !GL_RenderTargetsActive( ))
 		return;
 
+	if( GL_SceneIsSubView( ))
+	{
+		pglBindFramebuffer( GL_FRAMEBUFFER, tr.targets.screen.fbo );
+		return;
+	}
+
 	if( tr.targets.msaa.fbo )
 		pglBindFramebuffer( GL_FRAMEBUFFER, tr.targets.msaa.fbo );
 	else
@@ -381,6 +399,7 @@ void GL_BindScreenTarget( void )
 		}
 
 		glState.sceneTargetDrawn = false;
+		s_sceneResolved = true;
 	}
 
 	pglBindFramebuffer( GL_FRAMEBUFFER, screen->fbo );

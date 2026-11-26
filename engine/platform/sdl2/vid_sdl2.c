@@ -13,6 +13,9 @@ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
 GNU General Public License for more details.
 */
 #include <SDL.h>
+#if defined( __APPLE__ )
+#include <dlfcn.h>
+#endif
 #include <SDL_config.h>
 #include "common.h"
 #include "client.h"
@@ -333,6 +336,8 @@ static qboolean WIN_SetWindowIcon( HICON ico )
 #endif
 
 
+static qboolean s_glesContext; // OpenGL ES asked for (ANGLE on the Mac)
+
 /*
 =================
 GL_GetProcAddress
@@ -341,6 +346,18 @@ GL_GetProcAddress
 void *GL_GetProcAddress( const char *name )
 {
 	void *func = SDL_GL_GetProcAddress( name );
+
+#if XASH_APPLE && !XASH_IOS
+	// Metal through ANGLE (an OpenGL ES context): a name ANGLE doesn't have (glGenBuffersARB) is
+	// found by SDL in Apple's own OpenGL library instead, and calling that one with no Apple
+	// context crashes. Only ANGLE's functions count then; the caller tries the other names.
+	if( func && s_glesContext )
+	{
+		Dl_info info;
+		if( dladdr( func, &info ) && info.dli_fname && Q_strstr( info.dli_fname, "/System/Library/Frameworks/OpenGL.framework" ))
+			func = NULL;
+	}
+#endif
 
 #if XASH_PSVITA
 	// try to find in main module
@@ -861,10 +878,17 @@ int GL_SetAttribute( int attr, int val )
 	case REF_GL_CONTEXT_PROFILE_MASK:
 #if !XASH_WIN32
 #ifdef SDL_HINT_OPENGL_ES_DRIVER
+		s_glesContext = val == REF_GL_CONTEXT_PROFILE_ES;
 		if( val == REF_GL_CONTEXT_PROFILE_ES )
 		{
 			SDL_SetHint( SDL_HINT_OPENGL_ES_DRIVER, "1" );
 			SDL_SetHint( "SDL_VIDEO_X11_FORCE_EGL", "1" );
+		}
+		else
+		{
+			// desktop OpenGL after a failed OpenGL ES (ANGLE) attempt: back to the normal driver
+			SDL_SetHint( SDL_HINT_OPENGL_ES_DRIVER, "0" );
+			SDL_SetHint( "SDL_VIDEO_X11_FORCE_EGL", "0" );
 		}
 #endif // SDL_HINT_OPENGL_ES_DRIVER
 #endif
@@ -973,7 +997,12 @@ qboolean R_Init_Video( ref_graphic_apis_t type )
 	}
 
 	if( !VID_SetMode( ))
+	{
+		// let the next renderer load its own GL library (OpenGL after a failed ANGLE try)
+		if( type == REF_GL )
+			SDL_GL_UnloadLibrary();
 		return false;
+	}
 
 	switch( type )
 	{
@@ -1186,6 +1215,9 @@ void R_Free_Video( void )
 	GL_DeleteContext ();
 
 	VID_DestroyWindow ();
+
+	if( !glw_state.software )
+		SDL_GL_UnloadLibrary(); // a renderer switch loads the other one (ANGLE / OpenGL)
 
 	R_FreeVideoModes();
 

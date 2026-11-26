@@ -16,6 +16,7 @@ GNU General Public License for more details.
 #include "common.h"
 #include "client.h"
 #include "imagelib.h"
+#include <limits.h>
 
 #define SPRAY_MAX_SURFACE     12228
 #define SPRAY_PALETTE_SIZE    256
@@ -136,6 +137,22 @@ qboolean CL_ConvertImageToWAD3( const char *filename )
 
 		if( !quant || !quant->buffer || !quant->palette )
 			goto cleanup;
+
+		// index 255 is the transparent one in a "{LOGO" spray: pixels the quantizer put there are
+		// moved to the nearest other color first (they showed as holes for everyone)
+		{
+			const byte *p255 = quant->palette + 255 * 3;
+			int best = 0, bestd = INT_MAX;
+			for( int c = 0; c < 255; c++ )
+			{
+				const byte *pc = quant->palette + c * 3;
+				int d = ( pc[0] - p255[0] ) * ( pc[0] - p255[0] ) + ( pc[1] - p255[1] ) * ( pc[1] - p255[1] ) + ( pc[2] - p255[2] ) * ( pc[2] - p255[2] );
+				if( d < bestd ) { bestd = d; best = c; }
+			}
+			for( int i = 0; i < width * height; ++i )
+				if( quant->buffer[i] == 255 )
+					quant->buffer[i] = best;
+		}
 
 		// set index 255 for transparent pixels in rgba images
 		if( image->type == PF_RGBA_32 )

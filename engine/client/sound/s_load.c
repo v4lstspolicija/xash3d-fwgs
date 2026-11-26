@@ -99,7 +99,7 @@ static wavdata_t *S_CreateDefaultSound( void )
 S_LoadSound
 =================
 */
-wavdata_t *S_LoadSound( sfx_t *sfx )
+static wavdata_t *S_LoadSound_Body( sfx_t *sfx )
 {
 	wavdata_t	*sc = NULL;
 
@@ -385,4 +385,12 @@ void S_FreeSounds( void )
 	memset( s_sfxHashList, 0, sizeof( s_sfxHashList ));
 
 	s_numSfx = 0;
+}
+
+wavdata_t *S_LoadSound( sfx_t *sfx )
+{
+	double t = Platform_DoubleTime();
+	wavdata_t *w = S_LoadSound_Body( sfx );
+	if( sfx ) Hitch_Note( "sound", sfx->name, Platform_DoubleTime() - t );
+	return w;
 }

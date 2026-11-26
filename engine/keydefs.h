@@ -75,6 +75,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #define K_KP_MUL        176
 #define K_WIN           177
 #define K_KP_NUMLOCK    178
+#define K_FN            179 // Mac fn / Globe key (platform/apple/mac_keys.m)
 
 //
 // joystick buttons

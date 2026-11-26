@@ -15,6 +15,7 @@ GNU General Public License for more details.
 
 #include "common.h"
 #include "client.h"
+#include "cl_ttf.h"
 #include "keydefs.h"
 #include "protocol.h"		// get the protocol version
 #include "con_nprint.h"
@@ -34,7 +35,7 @@ static CVAR_DEFINE_AUTO( con_window, "1", FCVAR_ARCHIVE, "console key opens the 
 // set by the client dll around drawing the chat (hud_saytext_scale): text the game dll
 // draws with the console font is drawn this much bigger
 static CVAR_DEFINE_AUTO( hud_textscale, "1", 0, "scale of console-font text drawn by the game dll (chat)" );
-static CVAR_DEFINE_AUTO( hud_textsize, "1.5", FCVAR_ARCHIVE, "size of the game's console-font texts (kill notices, menus, scoreboard...), 1 to 3" );
+static CVAR_DEFINE_AUTO( hud_textsize, "1", FCVAR_ARCHIVE, "size of the game's console-font texts (kill notices, menus, scoreboard...), 1 to 3" );
 static CVAR_DEFINE_AUTO( con_fontnum, "-1", FCVAR_ARCHIVE, "console font number (0, 1 or 2), -1 for autoselect" );
 static CVAR_DEFINE_AUTO( con_color, "240 180 24", FCVAR_ARCHIVE, "set a custom console color" );
 static CVAR_DEFINE_AUTO( scr_drawversion, "1", FCVAR_ARCHIVE, "draw version in menu or screenshots, doesn't affect console" );
@@ -314,6 +315,12 @@ static void Con_MessageMode2_f( void )
 Con_ToggleConsole_f
 ================
 */
+// the console key opens the menu's Console window (con_window 1, menu has menu_console)
+qboolean con_window_enabled( void )
+{
+	return con_window.value && Cmd_Exists( "menu_console" );
+}
+
 void Con_ToggleConsole_f( void )
 {
 	if( !host.allow_console || UI_CreditsActive( ))
@@ -904,6 +911,16 @@ cl_font_t *Con_GetHudFont( int num )
 		con.hudFontNum = num;
 	}
 	return con.hudFont.valid ? &con.hudFont : &con.chars[num];
+}
+
+// a console font at s times its size (net_graph on a Retina screen)
+cl_font_t *Con_GetScaledFont( int num, float s )
+{
+	float old = hud_textscale.value;
+	hud_textscale.value = s;
+	cl_font_t *f = Con_GetHudFont( num );
+	hud_textscale.value = old;
+	return f;
 }
 
 void GAME_EXPORT Con_DrawStringLen( const char *pText, int *length, int *height )
@@ -2225,7 +2242,9 @@ void Con_DrawDebug( void )
 {
 	static double	timeStart;
 
-	if( scr_download.value != -1.0f )
+	// the engine's own download line (top right): the loading window shows the download,
+	// so only with developer on
+	if( scr_download.value != -1.0f && host_developer.value )
 	{
 		string dlstring;
 		int length;
@@ -2243,7 +2262,8 @@ void Con_DrawDebug( void )
 		timeStart = host.realtime;
 	}
 
-	if( !host.allow_console || Con_BackgroundMapActive( ))
+	// debug lines (Con_NPrintf: "update too old", mods' debug text) only with developer, like Windows
+	if( !host.allow_console || !host_developer.value || Con_BackgroundMapActive( ))
 		return;
 
 	if( con.draw_notify && !Con_Visible( ))
@@ -2269,7 +2289,9 @@ static void Con_DrawNotify( void )
 
 	int x = con.curFont->charWidths[' ']; // offset one space at left screen side
 
-	if( host.allow_console && !Con_BackgroundMapActive( ))
+	// console lines at the top of the screen in a game: like the Windows game only with developer 1
+	// (the launcher allows the console, so every server message used to flash up there)
+	if( host.allow_console && host_developer.value && !Con_BackgroundMapActive( ))
 	{
 		for( int i = Q_max( 0, CON_LINES_COUNT - con.num_times ); i < CON_LINES_COUNT; i++ )
 		{
@@ -2283,14 +2305,55 @@ static void Con_DrawNotify( void )
 		}
 	}
 
+	if( cls.key_dest == key_message && TTF_Active( ) && clgame.scrInfo.iWidth > 0 )
+	{
+		// the line you type in the HUD's TrueType font, where the chat is (HUD units from the
+		// client: bottom left, above the chat lines), not tiny at the top of the screen
+		int hx = -1, hy = -1, w, lineH;
+		char buf[MAX_STRING * 2];
+		rgba_t white = { 255, 255, 255, 255 };
+
+		if( clgame.dllFuncs.pfnChatInputPosition )
+			clgame.dllFuncs.pfnChatInputPosition( &hx, &hy );
+		TTF_DrawStringLen( "M", NULL, &lineH, FONT_DRAW_UTF8 | FONT_DRAW_HUD );
+		if( hx < 0 || hy < 0 )
+		{
+			hx = 10;
+			hy = clgame.scrInfo.iHeight - 60 - lineH;
+		}
+
+		Q_snprintf( buf, sizeof( buf ), "%s: ", con.chat_cmd );
+		int start = hx + TTF_DrawString( hx, hy, buf, white, FONT_DRAW_UTF8 | FONT_DRAW_HUD );
+
+		// what's typed, the cursor where it is
+		const char *text = con.chat.buffer;
+		Q_strncpy( buf, text, Q_min( (int)sizeof( buf ), con.chat.cursor + 1 ));
+		TTF_DrawStringLen( buf, &w, NULL, FONT_DRAW_UTF8 | FONT_DRAW_HUD );
+		if( *buf == 0 ) w = 0;
+		TTF_DrawString( start, hy, text, white, FONT_DRAW_UTF8 | FONT_DRAW_HUD );
+		if(( int )( host.realtime * 4 ) & 1 )
+			TTF_DrawString( start + w, hy, "_", white, FONT_DRAW_UTF8 | FONT_DRAW_HUD );
+
+		ref.dllFuncs.Color4ub( 255, 255, 255, 255 );
+		return;
+	}
+
 	if( cls.key_dest == key_message )
 	{
 		string	buf;
 		int	len;
 
-		// update chatline position from client.dll
+		// update chatline position from client.dll (HUD units: to screen pixels)
 		if( clgame.dllFuncs.pfnChatInputPosition )
-			clgame.dllFuncs.pfnChatInputPosition( &x, &y );
+		{
+			int hx = -1, hy = -1;
+			clgame.dllFuncs.pfnChatInputPosition( &hx, &hy );
+			if( hx >= 0 && hy >= 0 && clgame.scrInfo.iWidth > 0 && clgame.scrInfo.iHeight > 0 )
+			{
+				x = hx * refState.width / clgame.scrInfo.iWidth;
+				y = hy * refState.height / clgame.scrInfo.iHeight;
+			}
+		}
 
 		Q_snprintf( buf, sizeof( buf ), "%s: ", con.chat_cmd );
 
@@ -2510,7 +2573,12 @@ void Con_DrawConsole( void )
 	switch( cls.state )
 	{
 	case ca_disconnected:
-		if( cls.key_dest != key_menu )
+		if( cls.key_dest != key_menu && con_window_enabled( ))
+		{
+			// the Windows game never shows the old full-screen console: the menu instead
+			UI_SetActiveMenu( true );
+		}
+		else if( cls.key_dest != key_menu )
 		{
 			Con_DrawSolidConsole( refState.height );
 			Key_SetKeyDest( key_console );
@@ -3012,7 +3080,37 @@ static void ConWin_Complete( char *buf, int size )
 	Q_strncpy( buf, ( input.buffer[0] == '\\' || input.buffer[0] == '/' ) ? input.buffer + 1 : input.buffer, size );
 }
 
-static con_window_api_t con_window_api = { CON_WINDOW_API_VERSION, ConWin_Serial, ConWin_NumLines, ConWin_Line, ConWin_Complete };
+typedef struct
+{
+	void ( *cb )( const char *name, const char *value, const char *desc, int kind, void *ctx );
+	void *ctx;
+	int kind;
+} conwin_list_t;
+
+static void ConWin_ListPair( const char *name, const void *value, const void *desc, void *ptr )
+{
+	conwin_list_t *l = ptr;
+	if( l->kind == 0 )
+	{
+		// commands come with their description; aliases with their text and no description
+		if( desc ) l->cb( name, "", (const char *)desc, 0, l->ctx );
+		else l->cb( name, (const char *)value, "", 2, l->ctx );
+		return;
+	}
+	convar_t *var = Cvar_FindVar( name );
+	if( var && FBitSet( var->flags, FCVAR_PROTECTED )) value = "***"; // passwords
+	l->cb( name, (const char *)value, desc ? (const char *)desc : "", 1, l->ctx );
+}
+
+static void ConWin_List( void ( *cb )( const char *name, const char *value, const char *desc, int kind, void *ctx ), void *ctx )
+{
+	conwin_list_t l = { cb, ctx, 0 };
+	Cmd_LookupCmds( NULL, &l, ConWin_ListPair );
+	l.kind = 1;
+	Cvar_LookupVars( 0, NULL, &l, ConWin_ListPair );
+}
+
+static con_window_api_t con_window_api = { CON_WINDOW_API_VERSION, ConWin_Serial, ConWin_NumLines, ConWin_Line, ConWin_Complete, ConWin_List };
 
 void *Con_GetWindowAPI( void )
 {

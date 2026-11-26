@@ -814,6 +814,23 @@ static void HTTP_AutoClean( void )
 		// unlink before running callbacks (in-memory cb may queue another GET, which prepends to first_file)
 		*prev = cur->next;
 
+		// every file a server's download site gave: its link and size, in the console
+		if( cur->success && cur->server && cur->path[0] && !cur->url_in_server )
+		{
+			char base[MAX_SYSPATH];
+			const char *sp = cur->server->path;
+			int def = cur->server->secure ? 443 : 80;
+			char port[16] = "";
+			while( *sp == '/' ) sp++;
+			Q_strncpy( base, sp, sizeof( base ));
+			size_t bl = Q_strlen( base );
+			while( bl > 0 && base[bl - 1] == '/' ) base[--bl] = 0;
+			if( cur->server->port && cur->server->port != def )
+				Q_snprintf( port, sizeof( port ), ":%d", cur->server->port );
+			Con_Printf( "Downloaded %s://%s%s/%s%s%s  (%.1f KB)\n", cur->server->secure ? "https" : "http",
+				cur->server->host, port, base, base[0] ? "/" : "", cur->path, cur->size / 1024.0f );
+		}
+
 #if !XASH_DEDICATED
 		if( cur->process )
 		{
@@ -1059,6 +1076,9 @@ static int HTTP_FileProcessStream( httpfile_t *curfile )
 					{
 					case 404:
 						Con_Printf( S_ERROR "%s: file not found\n", curfile->path );
+#if !XASH_DEDICATED
+						if( !Host_IsDedicated( )) { void CL_CountMissingDownload( void ); CL_CountMissingDownload(); }
+#endif
 						break;
 					default:
 						Con_Printf( S_ERROR "%s: bad response: %s\n", curfile->path, curfile->buf );
@@ -1294,24 +1314,24 @@ HTTP_AddDownload
 Add new download to end of queue
 ===================
 */
-void HTTP_AddDownload( const char *path, int size, qboolean process, resource_t *res )
+qboolean HTTP_AddDownload( const char *path, int size, qboolean process, resource_t *res )
 {
 	if( COM_CheckNastyPath( path ))
 	{
 		Con_Printf( S_ERROR "%s: refused to download %s, nasty path\n", __func__, path );
-		return;
+		return false;
 	}
 
 	if( Q_strpbrk( path, "\r\n" ))
 	{
 		Con_Printf( S_ERROR "%s: refused to download, path contains CRLF\n", __func__ );
-		return;
+		return false;
 	}
 
 	if( !http.first_server )
 	{
-		Con_Printf( S_ERROR "no servers to download %s\n", path );
-		return;
+		Con_Reportf( "no web servers to download %s\n", path );
+		return false;
 	}
 
 	httpfile_t *httpfile = Mem_Calloc( http_mempool, sizeof( *httpfile ));
@@ -1330,6 +1350,7 @@ void HTTP_AddDownload( const char *path, int size, qboolean process, resource_t 
 
 	httpfile->next = http.first_file;
 	http.first_file = httpfile;
+	return true;
 }
 
 /*
@@ -1562,24 +1583,26 @@ static qboolean HTTP_FileRedirect( httpfile_t *file, const char *location )
 HTTP_AddCustomServer
 =======================
 */
-void HTTP_AddCustomServer( const char *url )
+qboolean HTTP_AddCustomServer( const char *url )
 {
 	if( Q_strpbrk( url, "\r\n" ))
 	{
 		Con_Printf( S_ERROR "%s: refused, URL contains CRLF\n", __func__ );
-		return;
+		return false;
 	}
 
 	httpserver_t *server = HTTP_ParseURL( url, false );
 
 	if( !server )
 	{
-		Con_Printf( S_ERROR "\"%s\" is not valid url!\n", url );
-		return;
+		// servers with a broken sv_downloadurl ("1") still send files themselves, like on Windows
+		Con_Reportf( "\"%s\" is not a valid download url, files come from the game server\n", url );
+		return false;
 	}
 
 	server->next = http.first_server;
 	http.first_server = server;
+	return true;
 }
 
 /*
@@ -1608,6 +1631,12 @@ Clear all queue
 */
 static void HTTP_Clear_f( void )
 {
+#if !XASH_DEDICATED
+	// cancelled: nothing downloads, so no "Downloading ..." line or bar is left on screen
+	if( !Host_IsDedicated( ))
+		Cvar_SetValue( "scr_download", -1.0f );
+	host.downloadfile[0] = 0;
+#endif
 	while( http.first_file )
 	{
 		httpfile_t *file = http.first_file;

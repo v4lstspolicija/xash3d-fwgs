@@ -439,7 +439,7 @@ Mod_ForName
 Loads in a model for the given name
 ==================
 */
-model_t *Mod_ForName( const char *name, qboolean crash, qboolean trackCRC )
+static model_t *Mod_ForName_Body( const char *name, qboolean crash, qboolean trackCRC )
 {
 	if( COM_StringEmptyOrNULL( name ))
 		return NULL;
@@ -694,3 +694,11 @@ int EXPORT Fuzz_Mod_LoadModel( const uint8_t *Data, size_t Size )
 }
 
 #endif // XASH_LLVM_LIBFUZZER
+
+model_t *Mod_ForName( const char *name, qboolean crash, qboolean trackCRC )
+{
+	double t = Platform_DoubleTime();
+	model_t *m = Mod_ForName_Body( name, crash, trackCRC );
+	Hitch_Note( "model", name ? name : "?", Platform_DoubleTime() - t );
+	return m;
+}

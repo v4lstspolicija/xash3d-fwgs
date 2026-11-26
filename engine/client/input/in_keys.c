@@ -153,6 +153,7 @@ static const keyname_t keynames[] =
 { "AUX28",          K_AUX28,               ""                },
 { "AUX29",          K_AUX29,               ""                },
 { "AUX30",          K_AUX30,               ""                },
+{ "FN",             K_FN,                  ""                }, // Mac fn / Globe key
 { "AUX31",          K_AUX31,               ""                },
 { "AUX32",          K_AUX32,               ""                },
 

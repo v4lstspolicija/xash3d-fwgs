@@ -706,7 +706,13 @@ static void GAME_EXPORT pfnPlaySound( const char *szSound )
 	if( COM_StringEmptyOrNULL( szSound ))
 		return;
 
-	S_StartLocalSound( szSound, VOL_NORM, false );
+	// menu clicks and rollovers: quiet, but there (ui_sound_volume 0..1 of the game volume)
+	{
+		static convar_t *ui_sound_volume;
+		if( !ui_sound_volume )
+			ui_sound_volume = Cvar_Get( "ui_sound_volume", "0.2", FCVAR_ARCHIVE, "menu click sound volume (0..1)" );
+		S_StartLocalSound( szSound, bound( 0.0f, ui_sound_volume->value, 1.0f ) * VOL_NORM, false );
+	}
 }
 
 /*

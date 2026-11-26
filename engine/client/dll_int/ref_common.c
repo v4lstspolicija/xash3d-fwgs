@@ -14,6 +14,9 @@ GNU General Public License for more details.
 */
 
 #include "common.h"
+#if defined( __APPLE__ )
+#include <dlfcn.h>
+#endif
 #include "client.h"
 #include "library.h"
 #include "cl_tent.h"
@@ -42,6 +45,10 @@ CVAR_DEFINE_AUTO( gl_clear, "0", FCVAR_ARCHIVE, "clearing screen after each fram
 CVAR_DEFINE_AUTO( r_showtree, "0", FCVAR_ARCHIVE, "build the graph of visible BSP tree" );
 static CVAR_DEFINE_AUTO( r_refdll, "", FCVAR_RENDERINFO, "choose renderer implementation, if supported" );
 static CVAR_DEFINE_AUTO( r_refdll_loaded, "", FCVAR_READ_ONLY, "currently loaded renderer" );
+// Mac: Metal (ANGLE, r_refdll gles3compat) only when picked in Options (the menu sets this too);
+// OpenGL is the default, tested and without first-use stutters
+static CVAR_DEFINE_AUTO( r_metal, "0", FCVAR_RENDERINFO, "Mac: 1 = Metal (ANGLE) renderer picked in Options; 0 = OpenGL (the default)" );
+static CVAR_DEFINE_AUTO( r_metal_v2, "0", FCVAR_RENDERINFO, "internal: r_metal is the player's own choice" );
 static CVAR_DEFINE_AUTO( r_pvs_radius, "0.1", FCVAR_ARCHIVE, "increase amount of potentially visible leaves by this radius" );
 
 // there is no need to expose whole host and cl structs into the renderer
@@ -738,6 +745,38 @@ static void R_CollectRendererNames( void )
 	ref.num_renderers = ARRAYSIZE( short_names );
 	ref.short_names = short_names;
 	ref.long_names = long_names;
+
+#if XASH_APPLE && !XASH_IOS && defined( __aarch64__ ) && XASH_REF_GLES3COMPAT_ENABLED
+	// Macs: Metal through ANGLE first (the default, r_metal 1) when ANGLE is there; OpenGL
+	// when picked in Options (r_metal 0) or without ANGLE.
+	{
+		static const char *mac_short[ARRAYSIZE( short_names )];
+		static const char *mac_long[ARRAYSIZE( short_names )];
+		int i, n = 0;
+		// only with ANGLE there (MacOS/angle): a failed OpenGL ES try leaves SDL unable to
+		// start OpenGL in the same run, so without it Metal isn't offered and OpenGL is used
+		void *angle = dlopen( "libGLESv2.dylib", RTLD_LAZY | RTLD_LOCAL );
+		qboolean haveAngle = angle != NULL;
+		if( angle ) dlclose( angle );
+		if( !haveAngle && !Q_stricmp( r_refdll.string, "gles3compat" ))
+			Cvar_DirectSet( &r_refdll, "gl" );
+		// OpenGL unless Metal was picked in Options (r_metal 1, set by the menu: r_metal_v2 1).
+		// An r_metal "1" from the build that made Metal the default isn't a choice.
+		if( !r_metal_v2.value )
+			Cvar_DirectSet( &r_metal, "0" );
+		if( haveAngle && r_metal.value )
+			Cvar_DirectSet( &r_refdll, "gles3compat" );
+		else if( !Q_stricmp( r_refdll.string, "gles3compat" ))
+			Cvar_DirectSet( &r_refdll, "gl" );
+		for( i = 0; i < ARRAYSIZE( short_names ); i++ )
+			if( Q_strcmp( short_names[i], "gles3compat" )) { mac_short[n] = short_names[i]; mac_long[n++] = long_names[i]; }
+		for( i = 0; i < ARRAYSIZE( short_names ); i++ )
+			if( haveAngle && !Q_strcmp( short_names[i], "gles3compat" )) { mac_short[n] = short_names[i]; mac_long[n++] = long_names[i]; }
+		ref.num_renderers = n;
+		ref.short_names = mac_short;
+		ref.long_names = mac_long;
+	}
+#endif
 }
 
 qboolean R_Init( void )
@@ -756,6 +795,8 @@ qboolean R_Init( void )
 	Cvar_RegisterVariable( &r_showtree );
 	Cvar_RegisterVariable( &r_refdll );
 	Cvar_RegisterVariable( &r_refdll_loaded );
+	Cvar_RegisterVariable( &r_metal );
+	Cvar_RegisterVariable( &r_metal_v2 );
 	Cvar_RegisterVariable( &r_pvs_radius );
 
 	// cvars that are expected to exist

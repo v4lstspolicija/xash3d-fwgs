@@ -569,6 +569,26 @@ void V_PostRender( void )
 		ref.dllFuncs.R_ShowTextures();
 		R_ShowTree();
 		UI_UpdateMenu( host.realtime );
+
+		// keys going to a menu that isn't open (none of the menu's windows, no team / buy menu, the
+		// menu says so in ui_client_open): nothing moved or worked in game until a restart.
+		// After a moment the keys go back to the game.
+		{
+			static double since;
+			if( cls.key_dest == key_menu && cls.state == ca_active && !cls.demoplayback &&
+				!UI_IsVisible( ) && !Cvar_VariableInteger( "ui_client_open" ))
+			{
+				if( !since ) since = host.realtime;
+				else if( host.realtime - since > 0.3 )
+				{
+					Con_Printf( "Keys were going to a menu that isn't open: given back to the game\n" );
+					Key_ClearStates( );
+					Key_SetKeyDest( key_game );
+					since = 0;
+				}
+			}
+			else since = 0;
+		}
 		Con_DrawVersion();
 		Con_DrawConsole();
 		if( !CL_MenuShowsProgress( ) || !UI_IsVisible( ))

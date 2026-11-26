@@ -78,14 +78,20 @@ NetGraph_DrawRect
 NetGraph_FillRGBA shortcut
 ==========
 */
+// net_graph is laid out in its own small pixels, ng_s screen pixels each: big enough to read on a
+// Retina screen (it was a tiny strip in the corner)
+static int ng_s = 1;
+cl_font_t *Con_GetScaledFont( int num, float s );
+
 static void NetGraph_DrawRect( const wrect_t *rect, const byte colors[4] )
 {
 	ref.dllFuncs.Color4ub( colors[0], colors[1], colors[2], colors[3] );	// color for this quad
 
-	ref.dllFuncs.Vertex3f( rect->left, rect->top, 0 );
-	ref.dllFuncs.Vertex3f( rect->left + rect->right, rect->top, 0 );
-	ref.dllFuncs.Vertex3f( rect->left + rect->right, rect->top + rect->bottom, 0 );
-	ref.dllFuncs.Vertex3f( rect->left, rect->top + rect->bottom, 0 );
+	float l = rect->left * ng_s, t = rect->top * ng_s, r = ( rect->left + rect->right ) * ng_s, b = ( rect->top + rect->bottom ) * ng_s;
+	ref.dllFuncs.Vertex3f( l, t, 0 );
+	ref.dllFuncs.Vertex3f( r, t, 0 );
+	ref.dllFuncs.Vertex3f( r, b, 0 );
+	ref.dllFuncs.Vertex3f( l, b, 0 );
 }
 
 /*
@@ -362,7 +368,7 @@ NetGraph_DrawTextFields
 static void NetGraph_DrawTextFields( int x, int y, int w, wrect_t rect, int count, float avg, int packet_loss, int packet_choke, int graphtype )
 {
 	static int	lastout;
-	cl_font_t *font = Con_GetFont( 0 );
+	cl_font_t *font = ng_s > 1 ? Con_GetScaledFont( 0, ng_s ) : Con_GetFont( 0 );
 	rgba_t		colors = { 0.9 * 255, 0.9 * 255, 0.7 * 255, 255 };
 	int		ptx = Q_max( x + w - NETGRAPH_LERP_HEIGHT - 1, 1 );
 	int		pty = Q_max( rect.top + rect.bottom - NETGRAPH_LERP_HEIGHT - 3, 1 );
@@ -391,10 +397,10 @@ static void NetGraph_DrawTextFields( int x, int y, int w, wrect_t rect, int coun
 	{
 		y -= net_graphheight.value;
 
-		CL_DrawStringf( font, x, y, colors, FONT_DRAW_NORENDERMODE, "%.1f fps" , 1.0f / framerate);
+		CL_DrawStringf( font, ( x ) * ng_s, ( y ) * ng_s, colors, FONT_DRAW_NORENDERMODE, "%.1f fps" , 1.0f / framerate);
 
 		if( avg > 1.0f )
-			CL_DrawStringf( font, x + 75, y, colors, FONT_DRAW_NORENDERMODE, "%i ms" , (int)avg );
+			CL_DrawStringf( font, ( x + 75 ) * ng_s, ( y ) * ng_s, colors, FONT_DRAW_NORENDERMODE, "%i ms" , (int)avg );
 
 		y += 15;
 
@@ -402,11 +408,11 @@ static void NetGraph_DrawTextFields( int x, int y, int w, wrect_t rect, int coun
 		if( !out ) out = lastout;
 		else lastout = out;
 
-		CL_DrawStringf( font, x, y, colors, FONT_DRAW_NORENDERMODE,
+		CL_DrawStringf( font, ( x ) * ng_s, ( y ) * ng_s, colors, FONT_DRAW_NORENDERMODE,
 			"in :  %i %.2f kb/s", netstat_graph[j].msgbytes, cls.netchan.flow[FLOW_INCOMING].avgkbytespersec );
 		y += 15;
 
-		CL_DrawStringf( font, x, y, colors, FONT_DRAW_NORENDERMODE,
+		CL_DrawStringf( font, ( x ) * ng_s, ( y ) * ng_s, colors, FONT_DRAW_NORENDERMODE,
 			"out:  %i %.2f kb/s", out, cls.netchan.flow[FLOW_OUTGOING].avgkbytespersec );
 		y += 15;
 
@@ -415,14 +421,14 @@ static void NetGraph_DrawTextFields( int x, int y, int w, wrect_t rect, int coun
 			int	loss = (int)(( packet_loss + PACKETLOSS_AVG_FRAC ) - 0.01f );
 			int	choke = (int)(( packet_choke + PACKETCHOKE_AVG_FRAC ) - 0.01f );
 
-			CL_DrawStringf( font, x, y, colors, FONT_DRAW_NORENDERMODE, "loss: %i choke: %i", loss, choke );
+			CL_DrawStringf( font, ( x ) * ng_s, ( y ) * ng_s, colors, FONT_DRAW_NORENDERMODE, "loss: %i choke: %i", loss, choke );
 		}
 	}
 
 	if( graphtype < 3 )
-		CL_DrawStringf( font, ptx, pty, colors, FONT_DRAW_NORENDERMODE, "%i/s", (int)cl_cmdrate.value );
+		CL_DrawStringf( font, ( ptx ) * ng_s, ( pty ) * ng_s, colors, FONT_DRAW_NORENDERMODE, "%i/s", (int)cl_cmdrate.value );
 
-	CL_DrawStringf( font, ptx, last_y, colors, FONT_DRAW_NORENDERMODE, "%i/s" , (int)cl_updaterate.value );
+	CL_DrawStringf( font, ( ptx ) * ng_s, ( last_y ) * ng_s, colors, FONT_DRAW_NORENDERMODE, "%i/s" , (int)cl_updaterate.value );
 }
 
 /*
@@ -609,8 +615,8 @@ NetGraph_GetScreenPos
 static void NetGraph_GetScreenPos( wrect_t *rect, int *w, int *x, int *y )
 {
 	rect->left = rect->top = 0;
-	rect->right = refState.width;
-	rect->bottom = refState.height;
+	rect->right = refState.width / ng_s;
+	rect->bottom = refState.height / ng_s;
 
 	*w = Q_min( NET_TIMINGS, net_graphwidth.value );
 	if( rect->right < *w + 10 )
@@ -665,6 +671,8 @@ void SCR_DrawNetGraph( void )
 	if( net_scale.value <= 0 )
 		Cvar_SetValue( "net_scale", 0.1f );
 
+	// about 800 of its pixels across the screen's height, like the game at 800x600
+	ng_s = Q_max( 1, (int)( refState.height / 700 ));
 	NetGraph_GetScreenPos( &rect, &w, &x, &y );
 
 	NetGraph_GetFrameData( &avg_ping, &ping_count );
@@ -685,6 +693,33 @@ void SCR_DrawNetGraph( void )
 		ref.dllFuncs.Color4ub( 255, 255, 255, 255 );
 		ref.dllFuncs.GL_SetRenderMode( kRenderNormal );
 	}
+}
+
+/*
+===========
+SCR_DrawNetGraphMenu
+
+net_graph in the menu (not in a game): no network to graph, but the fps line, where it is in a game,
+over the menu (it was simply missing there)
+===========
+*/
+void SCR_DrawNetGraphMenu( void )
+{
+	if( !host.allow_console || cls.state == ca_active || !net_graph.value )
+		return;
+	wrect_t rect;
+	int w, x, y;
+	ng_s = Q_max( 1, (int)( refState.height / 700 ));
+	NetGraph_GetScreenPos( &rect, &w, &x, &y );
+	framerate = FRAMERATE_AVG_FRAC * host.frametime + ( 1.0f - FRAMERATE_AVG_FRAC ) * framerate;
+	if( framerate <= 0.0f )
+		return;
+	cl_font_t *font = ng_s > 1 ? Con_GetScaledFont( 0, ng_s ) : Con_GetFont( 0 );
+	rgba_t colors = { 0.9 * 255, 0.9 * 255, 0.7 * 255, 255 };
+	y -= net_graphheight.value;
+	CL_SetFontRendermode( font );
+	CL_DrawStringf( font, x * ng_s, y * ng_s, colors, FONT_DRAW_NORENDERMODE, "%.1f fps", 1.0f / framerate );
+	CL_DrawStringf( font, x * ng_s, ( y + 15 ) * ng_s, colors, FONT_DRAW_NORENDERMODE, "not connected" );
 }
 
 void CL_InitNetgraph( void )

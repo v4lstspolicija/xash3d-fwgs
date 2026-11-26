@@ -966,6 +966,9 @@ upload texture into video memory
 */
 static qboolean GL_UploadTexture( gl_texture_t *tex, rgbdata_t *pic )
 {
+	// an error from an earlier call would be reported as this texture's
+	if( gl_check_errors.value )
+		while( pglGetError() != GL_NO_ERROR ) ;
 	// dedicated server
 	if( !glw_state.initialized )
 		return true;

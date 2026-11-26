@@ -588,6 +588,7 @@ void CL_ParseGoldSrcServerMessage( sizebuf_t *msg )
 				string reason;
 
 				Con_Printf( "Server issued disconnect. Reason: %s\n", s );
+				CL_NoteSteamReject( s );
 				Q_strncpy( reason, s, sizeof( reason ));
 				CL_Drop ();
 				// kicked or banned: say why, like the Steam GameUI "Disconnected" dialog

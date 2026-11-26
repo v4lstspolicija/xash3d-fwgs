@@ -413,7 +413,7 @@ FS_LoadImage
 loading and unpack to rgba any known image
 ================
 */
-rgbdata_t *FS_LoadImage( const char *filename, const byte *buffer, size_t size )
+static rgbdata_t *FS_LoadImage_Body( const char *filename, const byte *buffer, size_t size )
 {
 	const char	*ext = COM_FileExtension( filename );
 	string		loadname;
@@ -763,3 +763,11 @@ int EXPORT Fuzz_Image_LoadSPR( const uint8_t *Data, size_t Size )
 }
 
 #endif // XASH_LLVM_LIBFUZZER
+
+rgbdata_t *FS_LoadImage( const char *filename, const byte *buffer, size_t size )
+{
+	double t = Platform_DoubleTime();
+	rgbdata_t *r = FS_LoadImage_Body( filename, buffer, size );
+	Hitch_Note( "image", filename ? filename : "?", Platform_DoubleTime() - t );
+	return r;
+}

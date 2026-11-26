@@ -37,7 +37,7 @@ Limitations:
 
 #define MAX_SHADERLEN 4096
 // increase this when adding more attributes
-#define MAX_PROGS 32
+#define MAX_PROGS 64 // every feature set with a position: all built at load, none mid-game
 // must be LESS GL2_MAX_VERTS
 #define MAX_BEGINEND_VERTS 8192
 
@@ -546,6 +546,15 @@ static qboolean GL2_InitProgs( void )
 	for( int i = 0; i < (int)( precache_progs_count ); ++i )
 		if( !GL2_GetProg( precache_progs[i] ))
 				return false;
+
+	// and all the others: built the first time an effect needs one (a grenade's smoke or flash),
+	// each one froze the game for a moment with Metal (ANGLE compiles it to a Metal shader then)
+	for( GLuint f = 0; f < BIT( GL2_FLAG_MAX ); f++ )
+	{
+		if( !FBitSet( f, BIT( GL2_ATTR_POS )))
+			continue;
+		GL2_GetProg( f ); // a set that can't compile is simply built (and fails) later, as before
+	}
 	return true;
 }
 
@@ -1050,8 +1059,30 @@ static void APIENTRY GL2_TexImage2D( GLenum target, GLint level, GLint internalf
 		}
 		internalformat = format;
 	}
-	if( internalformat == GL_LUMINANCE8_ALPHA8 || internalformat == GL_RGB || internalformat == GL_RGB8 || internalformat == GL_RGB5 )
+	if( pixels && format == GL_RGBA && ( internalformat == GL_INTENSITY8 || internalformat == GL_INTENSITY ))
+	{
+		// intensity: the grey value is also the alpha
+		const unsigned char *in = data;
+		const int size = width * height * 4;
+		unsigned char *out = (unsigned char *)malloc( size );
+		for( int i = 0; i < size; i += 4 )
+		{
+			out[i] = out[i + 1] = out[i + 2] = out[i + 3] = in[i];
+		}
+		if( data != pixels ) free( data );
+		data = out;
 		internalformat = GL_RGBA;
+	}
+	// OpenGL ES (Metal through ANGLE) refuses the old desktop formats with an RGBA upload
+	// (GL_INVALID_ENUM, the texture stayed empty): all of them are RGBA there
+	if( internalformat == GL_LUMINANCE8_ALPHA8 || internalformat == GL_RGB || internalformat == GL_RGB8 || internalformat == GL_RGB5
+		|| internalformat == GL_RGBA4 || internalformat == GL_RGB5_A1 || internalformat == GL_RGBA8 || internalformat == GL_ALPHA8
+		|| internalformat == GL_LUMINANCE8 || internalformat == GL_LUMINANCE || internalformat == GL_INTENSITY8 || internalformat == GL_INTENSITY
+		|| internalformat == GL_LUMINANCE_ALPHA || internalformat == GL_ALPHA )
+	{
+		if( format == GL_RGBA && type == GL_UNSIGNED_BYTE )
+			internalformat = GL_RGBA;
+	}
 	rpglTexImage2D( target, level, internalformat, width, height, border, format, type, data );
 	if( data != pixels )
 		free( data );

@@ -92,8 +92,8 @@ qboolean CL_IsFromConnectingServer( netadr_t from );
 qboolean CL_HasActiveNetRequest( netadr_t from );
 #endif
 
-void HTTP_AddCustomServer( const char *url );
-void HTTP_AddDownload( const char *path, int size, qboolean process, resource_t *res );
+qboolean HTTP_AddCustomServer( const char *url );
+qboolean HTTP_AddDownload( const char *path, int size, qboolean process, resource_t *res ); // false: not queued
 void HTTP_ClearCustomServers( void );
 void HTTP_Shutdown( void );
 void HTTP_ResetProcessState( void );

@@ -561,6 +561,11 @@ void S_PaintChannels( int endtime )
 
 		room_channels += S_MixRawChannels( end );
 
+		// voice chat and the music track go straight into paintbuffer, past the master gain: with
+		// the game in the background (snd_mute_losefocus) they kept playing -- silence them too
+		if( host.status == HOST_NOFOCUS && snd_mute_losefocus.value != 0.0f )
+			memset( paintbuffer, 0, ( num_samples + 1 ) * sizeof( portable_samplepair_t ));
+
 		// now process DSP and mix result into paintbuffer
 		if( cls.key_dest != key_menu )
 			SX_RoomFX( roombuffer, num_samples );

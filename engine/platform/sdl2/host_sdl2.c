@@ -30,6 +30,10 @@ SDLash_KeyEvent
 
 =============
 */
+#if XASH_APPLE
+int Mac_NeedsDisplayAgain( void ); // platform/apple/mac_display.m
+#endif
+
 static void SDLash_KeyEvent( SDL_KeyboardEvent key )
 {
 	int down = key.state != SDL_RELEASED;
@@ -269,7 +273,13 @@ static void SDLash_ActiveEvent( int gain )
 			IN_ActivateMouse( );
 
 		host.force_draw_version_time = host.realtime + FORCE_DRAW_VERSION_TIME;
-		if( vid_fullscreen.value == WINDOW_MODE_FULLSCREEN )
+		if( vid_fullscreen.value == WINDOW_MODE_FULLSCREEN
+#if XASH_APPLE
+			// still full screen over the desktop (nothing was undone when it lost focus): nothing to set,
+			// unless the game's own display mode has to come back (platform/apple/mac_display.m)
+			&& (( SDL_GetWindowFlags( host.hWnd ) & SDL_WINDOW_FULLSCREEN_DESKTOP ) != SDL_WINDOW_FULLSCREEN_DESKTOP || Mac_NeedsDisplayAgain( ))
+#endif
+		)
 			VID_SetMode();
 	}
 	else
@@ -470,6 +480,12 @@ static void SDLash_EventHandler( SDL_Event *event )
 			SDLash_ActiveEvent( false );
 			break;
 		case SDL_WINDOWEVENT_RESIZED:
+#if XASH_APPLE
+			// the Mac's own display mode is back for a moment (the game at its own one is behind another
+			// app): the window follows the screen, but the game's size stays the one it comes back to
+			if( Mac_NeedsDisplayAgain( ))
+				break;
+#endif
 			VID_SaveWindowSize( event->window.data1, event->window.data2 );
 			break;
 		case SDL_WINDOWEVENT_MAXIMIZED:
@@ -500,6 +516,14 @@ void Platform_RunEvents( void )
 		extern convar_t mac_fkeys; // cl_main.c
 		void Mac_KeysFrame( int gameHasKeys, int fkeys );
 		Mac_KeysFrame( cls.key_dest == key_game && cls.state == ca_active && host.status == HOST_FRAME, mac_fkeys.value != 0.0f );
+		// black bars: the window stays in its place, the drawing size is set once OpenGL is up (mac_display.m)
+		int Mac_LetterboxFrame( void );
+		if( Mac_LetterboxFrame( ))
+		{
+			int w, h;
+			SDL_GetWindowSize( host.hWnd, &w, &h );
+			VID_SaveWindowSize( w, h );
+		}
 	}
 #endif
 

@@ -45,7 +45,7 @@ static CVAR_DEFINE_AUTO( r_high_quality, "0", FCVAR_ARCHIVE, "1 = the scene draw
 // 1 once the 1999 network values (rate 25000, updates 20 / 30 a second) were raised to today's
 static CVAR_DEFINE_AUTO( cl_net_v2, "0", FCVAR_ARCHIVE, "internal: network settings brought up to date" );
 static CVAR_DEFINE_AUTO( cl_low_latency, "1", FCVAR_ARCHIVE, "1 = fps_max 100 (like Steam CS 1.6, input reaches the game sooner), 0 = fps_max 72 (old WON cap)" );
-CVAR_DEFINE_AUTO( mac_fkeys, "1", FCVAR_ARCHIVE, "Mac: while playing, the top row keys are F1-F12 (no fn needed; volume and the rest need fn then)" );
+CVAR_DEFINE_AUTO( mac_fkeys, "1", FCVAR_ARCHIVE, "Mac: while the game is in front (menu too), the top row keys are F1-F12 (volume and the rest: hold Cmd)" );
 static CVAR_DEFINE_AUTO( cl_logofile, "lambda", FCVAR_ARCHIVE, "player logo name" );
 static CVAR_DEFINE_AUTO( cl_logocolor, "255 120 24", FCVAR_ARCHIVE, "player logo color" );
 static CVAR_DEFINE_AUTO( cl_logoext, "bmp", FCVAR_ARCHIVE, "temporary cvar to tell engine which logo must be packed" );
@@ -246,10 +246,35 @@ static void CL_CreateResourceList( void )
 	if( Q_strcmp( cl_logoext.string, "bmp" ) && Q_strcmp( cl_logoext.string, "png" ))
 		Cvar_DirectSet( &cl_logoext, "bmp" );
 
+	// Resolve the spray source robustly so the user's custom spray always comes back.
+	// The menu writes the chosen spray to logos/remapped.<ext> and stores the extension in
+	// cl_logoext. A reset config, or a cfg a server exec's on us, can leave cl_logoext
+	// pointing at the extension we did NOT write, which would make us pack a missing file
+	// and lose the spray. So trust whichever remapped.* file is actually on disk. If no
+	// custom spray is present at all, fall back to the full-size "lambda" logo -- never the
+	// tiny default decal.
 	Q_snprintf( szFileName, sizeof( szFileName ), "logos/remapped.%s", cl_logoext.string );
+	if( !FS_FileExists( szFileName, false ))
+	{
+		const char *other = !Q_strcmp( cl_logoext.string, "png" ) ? "bmp" : "png";
+		Q_snprintf( szFileName, sizeof( szFileName ), "logos/remapped.%s", other );
+
+		if( FS_FileExists( szFileName, false ))
+		{
+			Cvar_DirectSet( &cl_logoext, other ); // keep the cvar in step with the real file
+		}
+		else
+		{
+			Q_strncpy( szFileName, "logos/lambda.bmp", sizeof( szFileName ));
+			Cvar_DirectSet( &cl_logoext, "bmp" );
+		}
+	}
+
 	if( cls.net_protocol == PROTO_GOLDSRC )
 	{
-		CL_ConvertImageToWAD3( szFileName );
+		// if the chosen source can't be packed, fall back to the big lambda before giving up
+		if( !CL_ConvertImageToWAD3( szFileName ) && Q_stricmp( szFileName, "logos/lambda.bmp" ))
+			CL_ConvertImageToWAD3( "logos/lambda.bmp" );
 		Q_strncpy( szFileName, "tempdecal.wad", sizeof( szFileName ));
 	}
 	file_t		*fp = FS_Open( szFileName, "rb", true );
@@ -1156,6 +1181,11 @@ Show the quit confirmation dialog if the menu supports it, so the game can't be 
 */
 void CL_RequestQuit( const char *reason )
 {
+#if XASH_APPLE
+	// on the Mac Cmd+Q (and the window's close button) always quits at once: the player wants out,
+	// and a question box that doesn't show (loading, a stuck menu) left no way to close the game
+	Sys_Quit( reason );
+#endif
 	if( Cmd_Exists( "menu_quit" ))
 	{
 		Con_Reportf( "%s: quit requested (%s), passing to the menu\n", __func__, reason );
@@ -3022,6 +3052,7 @@ static void CL_Challenge( const char *c, netadr_t from, sizebuf_t *msg )
 static void CL_ErrorMsg( const char *c, const char *args, netadr_t from, sizebuf_t *msg )
 {
 	char formatted_msg[MAX_VA_STRING];
+	formatted_msg[0] = '\0';
 
 	if( !CL_IsFromConnectingServer( from ))
 		return;
@@ -3037,10 +3068,24 @@ static void CL_ErrorMsg( const char *c, const char *args, netadr_t from, sizebuf
 	}
 	else if( c[0] == S2C_GOLDSRC_REJECT_BADPASSWORD )
 	{
+		// most servers send "BADPASSWORD" with no text of their own, which left a blank box;
+		// show a clear reason so a wrong password actually says so
+		size_t alen = Q_strlen( args );
+		const char *body = "";
 		if( !Q_strnicmp( &c[1], "BADPASSWORD", 11 ))
-			Q_snprintf( formatted_msg, sizeof( formatted_msg ), "^3Server message^7\n%s", args + 12 );
+			body = alen >= 12 ? args + 12 : "";
 		else
-			Q_snprintf( formatted_msg, sizeof( formatted_msg ), "^3Server message^7\n%s", args + 1 );
+			body = alen >= 1 ? args + 1 : "";
+		while( *body == ' ' || *body == '\t' || *body == '\r' || *body == '\n' )
+			body++;
+		if( !body[0] )
+			body = "The password you entered is incorrect.";
+		Q_snprintf( formatted_msg, sizeof( formatted_msg ), "^3Server message^7\n%s", body );
+	}
+	else
+	{
+		// a plain reject with no recognised body: say something rather than nothing
+		Q_snprintf( formatted_msg, sizeof( formatted_msg ), "^3Server message^7\nThe server refused the connection." );
 	}
 
 	// in case we're in console or it's classic mainui which doesn't support messageboxes

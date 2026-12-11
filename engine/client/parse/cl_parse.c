@@ -1962,6 +1962,16 @@ static void CL_RememberDownloadURL( const char *url )
 	int lines = 0;
 
 	Cvar_DirectSet( &cl_downloadurl, url );
+
+	// show the download source in the console too, same text as the loading window
+	if( url[0] )
+	{
+		if( !Q_strnicmp( url, "http://", 7 ) || !Q_strnicmp( url, "https://", 8 ))
+			Con_Printf( "Files download from %s\n", url );
+		else
+			Con_Printf( "Download address \"%s\" isn't a web address: files come from the game server\n", url );
+	}
+
 	if( COM_StringEmptyOrNULL( adr ) || Q_strchr( adr, ' ' ) || Q_strpbrk( url, "\r\n" ))
 		return;
 

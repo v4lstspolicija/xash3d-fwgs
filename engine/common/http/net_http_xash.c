@@ -120,7 +120,19 @@ typedef struct httpserver_s
 	qboolean resolved;
 	struct sockaddr_storage addr;
 	struct httpserver_s *next;
+	int connect_failures; // connections that never got through: past HTTP_SITE_DOWN the site is skipped
 } httpserver_t;
+
+// a download that failed for a passing reason (a lost connection, a hiccup at the site, a busy home
+// router) is tried again from the same site before the file comes from the game server, which sends
+// files very slowly (a 343 s join for 59 files); a missing file (404) goes to the game server at once
+#define HTTP_RETRIES        2
+// a connection that isn't up after this many seconds is started over instead of waiting out
+// http_timeout (45 s): the first ones of a join hung for 45 s while the home router was busy
+#define HTTP_CONNECT_STALL  8.0f
+// this many connections to one site that never got through: it is down, the rest of the files come
+// from the game server right away instead of each one waiting for its own tries
+#define HTTP_SITE_DOWN      6
 
 typedef struct httpfile_s httpfile_t;
 typedef int (*http_process_fn_t)( httpfile_t *file );
@@ -163,6 +175,10 @@ typedef struct httpfile_s
 	char     url[1024];
 
 	char query_backup[1024];
+
+	int retries;        // tries again from the same site (HTTP_RETRIES)
+	qboolean not_found; // the site answered 4xx: no use asking it again
+	qboolean connected; // the connection got through
 
 	// query or response, allocated when socket is created, freed in HTTP_FreeFile
 	char *buf;
@@ -266,6 +282,26 @@ static void HTTP_FreeFile( httpfile_t *file, qboolean error )
 
 	if( error )
 	{
+		if( file->server && !file->connected )
+			file->server->connect_failures++;
+
+		// the same site again, from the start, when the failure looks like it can pass
+		if( file->server && !file->not_found && file->retries < HTTP_RETRIES && file->server->connect_failures < HTTP_SITE_DOWN )
+		{
+			file->retries++;
+			Con_Printf( "HTTP: trying %s again from %s (try %d of %d)\n", file->path, file->server->host, file->retries + 1, HTTP_RETRIES + 1 );
+			file->got_response = false;
+			file->connected = false;
+			file->chunked = false;
+			file->compressed = false;
+			file->chunksize = 0;
+			file->header_size = 0;
+			file->bytes_sent = 0;
+			file->size = file->reported_size;
+			file->pfn_process = HTTP_FileQueue;
+			return;
+		}
+
 		// switch to next fastdl server if present
 		if( file->server )
 		{
@@ -277,6 +313,16 @@ static void HTTP_FreeFile( httpfile_t *file, qboolean error )
 				file->own_server = false;
 			}
 			file->server = next;
+			file->retries = 0; // the next site gets its own tries
+			file->connected = false;
+			file->not_found = false;
+			file->got_response = false;
+			file->chunked = false;
+			file->compressed = false;
+			file->chunksize = 0;
+			file->header_size = 0;
+			file->bytes_sent = 0;
+			file->size = file->reported_size;
 
 			file->pfn_process = HTTP_FileQueue; // Reset download state, HTTP_Run() will open file again
 			return;
@@ -328,6 +374,15 @@ static int HTTP_FileQueue( httpfile_t *file )
 {
 	if( !file->server )
 	{
+		HTTP_FreeFile( file, true );
+		return 0;
+	}
+
+	// the site is down (HTTP_SITE_DOWN connections never got through): don't make this file wait too
+	if( file->server->connect_failures >= HTTP_SITE_DOWN && !file->to_memory )
+	{
+		file->retries = HTTP_RETRIES;
+		file->connected = true; // not a failure of its own: the site's count is already past the limit
 		HTTP_FreeFile( file, true );
 		return 0;
 	}
@@ -502,6 +557,11 @@ static int HTTP_FileWaitConnect( httpfile_t *file )
 	{
 		file->blocktime += host.frametime;
 		file->blockreason = "connecting";
+		if( file->blocktime > HTTP_CONNECT_STALL )
+		{
+			Con_Printf( S_WARN "HTTP: no connection to %s after %.0f s\n", file->server->host, HTTP_CONNECT_STALL );
+			HTTP_FreeFile( file, true ); // a fresh try (HTTP_RETRIES), then the game server
+		}
 		return 0;
 	}
 
@@ -522,6 +582,8 @@ static int HTTP_FileWaitConnect( httpfile_t *file )
 		return 0;
 	}
 
+	file->connected = true;
+	file->server->connect_failures = 0; // it answers: earlier failures were passing ones
 	file->pfn_process = HTTP_FilePrepareRequest;
 	return 1;
 }
@@ -545,6 +607,8 @@ static int HTTP_FileConnect( httpfile_t *file )
 		return 1;
 	}
 
+	file->connected = true;
+	file->server->connect_failures = 0;
 	file->pfn_process = HTTP_FilePrepareRequest;
 	return 1;
 }
@@ -1071,6 +1135,9 @@ static int HTTP_FileProcessStream( httpfile_t *curfile )
 					char *p = Q_strchr( curfile->buf, '\r' );
 					if( !p ) p = Q_strchr( curfile->buf, '\n' );
 					if( p ) *p = 0;
+
+					// 4xx: the site has no such file (or won't give it): asking again won't change that
+					curfile->not_found = num >= 400 && num < 500;
 
 					switch( num )
 					{

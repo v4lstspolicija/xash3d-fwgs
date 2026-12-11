@@ -267,9 +267,34 @@ static void R_InitVideoModes( void )
 	if( !modes )
 		return;
 
-	vidmodes = Mem_Malloc( host.mempool, modes * sizeof( vidmode_t ) );
+	vidmodes = Mem_Malloc( host.mempool, ( modes + 1 ) * sizeof( vidmode_t ) );
 
 	char buf[MAX_VA_STRING];
+
+#if XASH_APPLE
+	// the classic sizes too: the screen has no mode for them, they get black bars (mac_display.m)
+	static const int classic[][2] = {
+		{ 640, 480 }, { 800, 600 }, { 1024, 768 }, { 1152, 864 }, { 1280, 960 }, { 1280, 1024 }, { 1600, 1200 },
+		{ 1280, 720 }, { 1366, 768 }, { 1600, 900 }, { 1920, 1080 },
+		{ 1280, 800 }, { 1440, 900 }, { 1680, 1050 },
+	};
+	vidmodes = Mem_Realloc( host.mempool, vidmodes, ( modes + 1 + sizeof( classic ) / sizeof( classic[0] )) * sizeof( vidmode_t ));
+#endif
+#if XASH_APPLE
+	// the screen's own size first: a Retina Mac lists only its other modes (a MacBook: five, none of them
+	// the 1470x956 it runs at), so its own size wasn't there to pick (it is the sharpest one)
+	{
+		SDL_DisplayMode desk;
+		if( SDL_GetDesktopDisplayMode( display_index, &desk ) == 0 && desk.w >= VID_MIN_WIDTH && desk.h >= VID_MIN_HEIGHT )
+		{
+			vidmodes[0].width = desk.w;
+			vidmodes[0].height = desk.h;
+			Q_snprintf( buf, sizeof( buf ), "%ix%i", desk.w, desk.h );
+			vidmodes[0].desc = copystring( buf );
+			num_vidmodes = 1;
+		}
+	}
+#endif
 
 	for( int i = 0; i < modes; i++ )
 	{
@@ -302,6 +327,22 @@ static void R_InitVideoModes( void )
 		num_vidmodes++;
 	}
 
+#if XASH_APPLE
+	for( size_t c = 0; c < sizeof( classic ) / sizeof( classic[0] ); c++ )
+	{
+		int j;
+		for( j = 0; j < num_vidmodes; j++ )
+			if( vidmodes[j].width == classic[c][0] && vidmodes[j].height == classic[c][1] )
+				break;
+		if( j != num_vidmodes )
+			continue;
+		vidmodes[num_vidmodes].width = classic[c][0];
+		vidmodes[num_vidmodes].height = classic[c][1];
+		Q_snprintf( buf, sizeof( buf ), "%ix%i", classic[c][0], classic[c][1] );
+		vidmodes[num_vidmodes].desc = copystring( buf );
+		num_vidmodes++;
+	}
+#endif
 }
 
 static void R_FreeVideoModes( void )
@@ -428,6 +469,21 @@ void VID_SaveWindowSize( int width, int height )
 	Sailfish_KeepWindowSize( &width, &height, &render_w, &render_h );
 #endif
 	VID_SetDisplayTransform( &render_w, &render_h );
+#if XASH_APPLE
+	{
+		// black bars: drawn at the window's full sharpness, in the picked shape; the picked size stays the
+		// one saved (the window is bigger than it: the Mac scales the area to fit the screen)
+		int Mac_LetterboxSize( int *w, int *h );
+		int lw, lh;
+		if( Mac_LetterboxSize( &lw, &lh ))
+		{
+			R_SaveVideoMode( width, height, render_w, render_h, false );
+			Cvar_DirectSetValue( &window_width, lw );
+			Cvar_DirectSetValue( &window_height, lh );
+			return;
+		}
+	}
+#endif
 	R_SaveVideoMode( width, height, render_w, render_h, maximized );
 }
 
@@ -572,6 +628,14 @@ static rserr_t VID_SetScreenResolution( int width, int height, window_mode_t win
 	{
 	case WINDOW_MODE_BORDERLESS:
 	{
+#if XASH_APPLE
+		{
+			void Mac_RestoreDisplay( void );
+			void Mac_LetterboxOff( void );
+			Mac_RestoreDisplay(); // borderless covers the Mac's own screen mode
+			Mac_LetterboxOff();
+		}
+#endif
 		if( SDL_SetWindowFullscreen( host.hWnd, SDL_WINDOW_FULLSCREEN_DESKTOP ) < 0 )
 		{
 			Con_Printf( S_ERROR "%s: SDL_SetWindowFullscreen (borderless): %s\n", __func__, SDL_GetError( ));
@@ -593,6 +657,49 @@ static rserr_t VID_SetScreenResolution( int width, int height, window_mode_t win
 		// return "invalid mode" if we are switching between video modes in fullscreen mode
 		// or "invalid fullscreen" if we are switching from windowed to fullscreen
 		const rserr_t appropriate_err = prev_window_mode == WINDOW_MODE_WINDOWED ? rserr_invalid_fullscreen : rserr_invalid_mode;
+
+#if XASH_APPLE
+		// macOS: full screen never goes through SDL's mode change, which captures every display (nothing
+		// else could come to the front: Cmd+Tab and the other Mac commands were dead). At the screen's own
+		// size the window just covers the desktop; at another size the display is set to it for the game
+		// only (platform/apple/mac_display.m), then the window covers it the same way
+		// A size the screen has no mode for (1024x768 and the other classic ones on a MacBook) gets black
+		// bars around it, like the Windows game on a wide monitor
+		{
+			int Mac_SetDisplaySize( int w, int h );
+			int Mac_IsOwnSize( int w, int h );
+			void Mac_RestoreDisplay( void );
+			int Mac_Letterbox( void *nswindow, int w, int h );
+			void Mac_LetterboxOff( void );
+			const qboolean own = Mac_IsOwnSize( width, height );
+
+			if( own )
+				Mac_RestoreDisplay();
+			else if( !Mac_SetDisplaySize( width, height ))
+			{
+				SDL_SysWMinfo wm;
+				SDL_VERSION( &wm.version );
+				Mac_RestoreDisplay();
+				SDL_SetWindowFullscreen( host.hWnd, 0 );
+				SDL_SetWindowBordered( host.hWnd, SDL_FALSE );
+				if( SDL_GetWindowWMInfo( host.hWnd, &wm ) && Mac_Letterbox( (void *)wm.info.cocoa.window, width, height ))
+				{
+					VID_SetWindowAlwaysOnTop( host.hWnd, SDL_FALSE );
+					break;
+				}
+				Con_Printf( S_WARN "%s: no %dx%d on this screen, full screen at its own size\n", __func__, width, height );
+			}
+			Mac_LetterboxOff();
+
+			if( SDL_SetWindowFullscreen( host.hWnd, SDL_WINDOW_FULLSCREEN_DESKTOP ) < 0 )
+			{
+				Con_Printf( S_ERROR "%s: SDL_SetWindowFullscreen (fullscreen): %s\n", __func__, SDL_GetError( ));
+				return appropriate_err;
+			}
+			VID_SetWindowAlwaysOnTop( host.hWnd, SDL_FALSE );
+			break;
+		}
+#endif
 
 		if( !VID_GuessFullscreenMode( display_index, &want, &got ))
 			return appropriate_err;
@@ -622,6 +729,14 @@ static rserr_t VID_SetScreenResolution( int width, int height, window_mode_t win
 		break;
 	}
 	case WINDOW_MODE_WINDOWED:
+#if XASH_APPLE
+		{
+			void Mac_RestoreDisplay( void );
+			void Mac_LetterboxOff( void );
+			Mac_RestoreDisplay(); // a window sits on the Mac's own screen mode
+			Mac_LetterboxOff();
+		}
+#endif
 		if( SDL_SetWindowFullscreen( host.hWnd, 0 ) < 0 )
 		{
 			Con_Printf( S_ERROR "%s: SDL_SetWindowFullscreen (windowed): %s\n", __func__, SDL_GetError( ));
@@ -690,6 +805,22 @@ void VID_RestoreScreenResolution( window_mode_t window_mode )
 	switch( window_mode )
 	{
 	case WINDOW_MODE_FULLSCREEN:
+#if XASH_APPLE
+		// full screen covers the desktop (never SDL's mode change): at the screen's own size the game stays
+		// as it is and another app simply comes in front; at the game's own display mode the Mac's mode
+		// comes back first (put back when the game is in front again: host_sdl2.c)
+		{
+			int Mac_DisplaySwitched( void );
+			void Mac_RestoreDisplay( void );
+			void Mac_HideGame( void );
+			if( Mac_DisplaySwitched( ))
+			{
+				Mac_HideGame();
+				Mac_RestoreDisplay();
+			}
+			break;
+		}
+#endif
 		// TODO: we might want to not minimize window if current desktop mode
 		// and window mode are the same
 		SDL_MinimizeWindow( host.hWnd );

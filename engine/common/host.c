@@ -377,6 +377,29 @@ static void Host_NewInstance( const char *name, const char *finalmsg )
 
 /*
 =================
+Host_Restart_f
+
+the game starts again as it is (a new video mode: like the Windows game, which restarts for one; a
+mode changed while running left the menu without its text)
+=================
+*/
+static CVAR_DEFINE_AUTO( host_restart_connect, "", FCVAR_ARCHIVE|FCVAR_PRIVILEGED, "server to join again after host_restart (set by it, cleared at the start)" );
+static CVAR_DEFINE_AUTO( host_rejoining, "0", FCVAR_READ_ONLY, "1: this start joins the server it was on before host_restart (the menu then doesn't open Options)" );
+
+static void Host_Restart_f( void )
+{
+#if !XASH_DEDICATED
+	// on a server: back on it after the restart, like the Windows game (not a local game or a demo)
+	if( cls.state == ca_active && !cls.demoplayback && !Host_IsLocalClient( ))
+		Cvar_DirectSet( &host_restart_connect, NET_AdrToString( cls.netchan.remote_address ));
+	else
+		Cvar_DirectSet( &host_restart_connect, "" );
+#endif
+	Host_NewInstance( GI->gamefolder, "restart" );
+}
+
+/*
+=================
 Host_ChangeGame_f
 
 Change game modification
@@ -1317,6 +1340,14 @@ int EXPORT Host_Main( int argc, char **argv, const char *progname, int bChangeGa
 	NET_InitMasters();
 	Netchan_Init();
 
+	if( Sys_CanRestart( ))
+	{
+		Cmd_AddRestrictedCommand( "host_restart", Host_Restart_f, "start the game again (the menu does it for a new video mode)" );
+		Cvar_RegisterVariable( &host_restart_connect );
+		Cvar_RegisterVariable( &host_rejoining );
+		Cvar_Get( "host_allow_restart", "1", FCVAR_READ_ONLY, "host_restart works here (the menu restarts for a new video mode)" );
+	}
+
 	// allow to change game from the console
 	if( pChangeGame != NULL && Sys_CanRestart( ))
 	{
@@ -1390,6 +1421,15 @@ int EXPORT Host_Main( int argc, char **argv, const char *progname, int bChangeGa
 
 	host.change_game = false;	// done
 	Cbuf_ExecStuffCmds();	// execute stuffcmds (commandline)
+
+	// started again (host_restart) while on a server: join it again
+	if( host_restart_connect.string[0] )
+	{
+		Con_Printf( "Joining %s again after the restart\n", host_restart_connect.string );
+		Cbuf_AddTextf( "connect %s\n", host_restart_connect.string );
+		Cvar_DirectSet( &host_restart_connect, "" );
+		Cvar_DirectSet( &host_rejoining, "1" );
+	}
 	SCR_CheckStartupVids();	// must be last
 
 #ifndef XASH_DEDICATED
